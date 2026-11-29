@@ -28,6 +28,17 @@ from .multi_results import MultiFitReport, MultiFitResult
 from .multifit import DatasetHandle, MultiFitter
 from .results import FitResultContract, PosteriorSummary
 from .series_results import SeriesResult, SeriesRow
+from .sld_calc import (
+    ContrastResult,
+    MatchPoint,
+    SldError,
+    SldInfo,
+    contrast,
+    contrast_match,
+    sld,
+    sld_info,
+    solvent_sld,
+)
 from .structure import GenericScatteringCalculator
 
 adopt_logger('sinccity')
@@ -69,4 +80,13 @@ __all__ = [
     'structure',
     'AnnularAverage',
     'AnisotropyFit',
+    'sld',
+    'sld_info',
+    'solvent_sld',
+    'contrast',
+    'contrast_match',
+    'SldInfo',
+    'ContrastResult',
+    'MatchPoint',
+    'SldError',
 ]

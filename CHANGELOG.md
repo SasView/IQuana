@@ -6,6 +6,27 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- **SLD calculator and contrast helper** (roadmap item 3.5), built on
+  `periodictable` (now a base dependency, ≥2.0):
+  - `iquana.sld('D2O')`, `iquana.sld('C12H25SO4Na', density=1.01)` — neutron
+    SLDs as plain floats in 10⁻⁶ Å⁻², ready for `set_param()` and
+    `modelfree.invariant(delta_sld=...)`. Density can ride in the formula
+    (`'SiO2@2.65'`); compounds without a density are refused, not guessed.
+  - Deuterated materials take the hydrogenous density as `natural_density=`
+    (or `@…n`); surfactant/lipid molecular volumes (Å³) as
+    `molecular_volume=`. `sld_info()` returns the full record: density
+    provenance, mass, molecular volume, Σb, imaginary and incoherent parts.
+  - `solvent_sld(fraction, basis='volume'|'weight')` for H₂O/D₂O mixtures,
+    scalar or array, with `h2o_density`/`d2o_density` overrides;
+    `contrast(a, b)` for Δρ and Δρ² at one wavelength;
+    `contrast_match(material)` for the D₂O match point, with `contrast_at()`,
+    a plot, and the resolved material record kept for provenance.
+  - Warns rather than guessing: `element_density`, `energy_dependent`
+    (Cd/Sm/Eu/Gd need `wavelength=`), `strong_absorption`, `out_of_range`
+    (weight-basis match points then NaN), `units`. Match points assume no
+    labile H/D exchange; the docs say so and point to `periodictable.fasta`.
+  - New example `examples/sld_contrast_example.py`; User Guide and API
+    reference sections.
 - **2D to 1D: circular, sector and annular averages** (roadmap item 3.3):
   - `IQuana.circular_average()`, `sector_average(phi, half_width=10,
     mirror=True)` and `annular_average(qmin, qmax, bins=36)`, using the
