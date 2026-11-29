@@ -1,12 +1,12 @@
 """Tests for iquana.sld_calc: the SLD calculator and contrast helper.
 
 Oracles are reference values computed with periodictable 2.0.2 (natural
-abundances), listed in MD/SLD_CALCULATOR_DESIGN.md, not the implementation's
-own formulas.
+abundances), not the implementation's own formulas.
 """
 
 import itertools
 import json
+import os
 import warnings
 
 import numpy as np
@@ -135,21 +135,56 @@ def test_natural_density_keyword_and_suffix_agree():
     assert info.natural_density == pytest.approx(1.01)
 
 
-def test_formula_with_natural_density_provenance():
-    formula = pt.formula('C12D25SO4Na', natural_density=1.01)
-    info = sld_info(formula)
-    assert info.density_source == 'natural density (isotope-scaled)'
-    assert info.sld == pytest.approx(5.8246840526289745, rel=1e-6)
+def test_deuterated_formula_object_provenance_is_not_guessed():
+    # A Formula stores only the final density: natural and plain are
+    # indistinguishable, so neither label nor warning claims to know.
+    natural = sld_info(pt.formula('C12D25SO4Na', natural_density=1.01))
+    plain = sld_info(pt.formula('C12D25SO4Na@1.01'))
+    assert natural.sld == pytest.approx(5.8246840526289745, rel=1e-6)
+    assert plain.sld == pytest.approx(5.357406669537743, rel=1e-6)
+    for info in (natural, plain):
+        assert info.density_source.startswith('periodictable.Formula density')
+        assert info.natural_density is None
+        assert 'deuterated_density' not in info.warning_codes
+    assert sld_info(pt.formula('SiO2@2.65')).density_source == 'formula @ syntax'
 
 
 def test_naive_deuterated_density_is_off_by_nine_percent():
     assert sld('C12D25SO4Na', density=1.01) == pytest.approx(5.357406669537743, rel=1e-6)
 
 
-def test_deuterium_note_only_for_plain_density():
-    assert sld_info('C12D25SO4Na', density=1.01).notes
-    assert not sld_info('C12D25SO4Na', natural_density=1.01).notes
-    assert not sld_info('C12H25SO4Na', density=1.01).notes
+@pytest.mark.parametrize(
+    'material, kwargs',
+    [
+        ('C12D25SO4Na', {'density': 1.01}),
+        ('C12D25SO4Na@1.01', {}),
+        ('C12H[2]25SO4Na', {'density': 1.01}),
+        (pt.formula('C12D25SO4Na'), {'density': 1.01}),
+    ],
+    ids=['keyword', 'at-suffix', 'isotope-notation', 'formula-object-keyword'],
+)
+def test_plain_density_for_deuterated_formula_warns(material, kwargs):
+    info = sld_info(material, **kwargs)
+    assert 'deuterated_density' in info.warning_codes
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        sld(material, **kwargs)
+    assert any('[deuterated_density]' in str(w.message) for w in caught)
+
+
+@pytest.mark.parametrize(
+    'material, kwargs',
+    [
+        ('C12D25SO4Na', {'natural_density': 1.01}),
+        ('C12D25SO4Na@1.01n', {}),
+        ('C12D25SO4Na', {'molecular_volume': 474.1}),
+        ('C12H25SO4Na', {'density': 1.01}),
+        ('C12H25SO4Na@1.01', {}),
+        ('D2O', {}),
+    ],
+)
+def test_no_deuterated_density_warning_otherwise(material, kwargs):
+    assert 'deuterated_density' not in sld_info(material, **kwargs).warning_codes
 
 
 # ---------------------------------------------------------------------------
@@ -206,9 +241,11 @@ def test_percent_mixture_strings_match_solvent_sld():
     assert sld_info('30%vol D2O@1.1056 // H2O@0.9982').density_source == 'periodictable mixture'
 
 
-def test_mixture_without_densities_points_to_solvent_sld():
-    with pytest.raises(SldError, match='solvent_sld'):
-        sld('30%vol D2O // H2O')
+@pytest.mark.parametrize('text', ['30%vol D2O // H2O', '30%wt D2O // H2O', '50%wt H2O // D2O'])
+def test_mixture_without_densities_points_to_solvent_sld(text):
+    with pytest.raises(SldError, match='solvent_sld') as caught:
+        sld(text)
+    assert 'kg/m3' not in str(caught.value)
 
 
 # ---------------------------------------------------------------------------
@@ -407,25 +444,49 @@ def test_tolerance_boundaries():
     assert 'out_of_range' in contrast_match(S_H2O - 1e-9).warning_codes
 
 
-def test_out_of_range_volume_returns_extrapolation():
-    m = contrast_match('Ni')
-    assert m.d2o_fraction == pytest.approx(1.4397878029535012, rel=1e-6)
-    assert 'out_of_range' in m.warning_codes
-
-
-@pytest.mark.parametrize('target', ['Ni', -100.0])
-def test_out_of_range_weight_is_nan_with_volume_message(target):
-    m = contrast_match(target, basis='weight')
+@pytest.mark.parametrize(
+    'target, basis', list(itertools.product(['Ni', -100.0], ['volume', 'weight']))
+)
+def test_out_of_range_is_nan_with_volume_message(target, basis):
+    m = contrast_match(target, basis=basis)
     assert np.isnan(m.d2o_fraction)
     message = dict(m.warnings)['out_of_range']
     assert 'Volume-basis extrapolation' in message
+    if target == 'Ni':
+        assert 'extrapolation: 1.44' in message
     side = 'above pure D2O' if target == 'Ni' else 'below pure H2O'
     assert side in message
+
+
+def test_out_of_range_summary_says_not_reachable():
+    for basis in ('volume', 'weight'):
+        text = contrast_match('Ni', basis=basis).format_summary()
+        assert 'not reachable with H2O/D2O' in text
+        assert 'WARNING [out_of_range]' in text
 
 
 def test_match_density_keywords_with_scalar_raise():
     with pytest.raises(SldError):
         contrast_match(4.2, density=2.0)
+
+
+def test_match_density_keywords_with_record_raise():
+    with pytest.raises(SldError, match='SldInfo'):
+        contrast_match(sld_info('SiO2@2.65'), density=2.2)
+
+
+def test_match_record_wavelength_conflict_raises():
+    record = sld_info('Gd2O3', density=7.41, wavelength=6.0)
+    with pytest.raises(SldError, match='conflicts'):
+        contrast_match(record, wavelength=5.0)
+    same = contrast_match(record, wavelength=6.0)
+    assert same.sld == pytest.approx(record.sld)
+    assert same.wavelength == 6.0
+
+
+def test_match_record_wavelength_ignored_when_not_resonant():
+    record = sld_info('SiO2@2.65')
+    assert contrast_match(record, wavelength=5.0).sld == pytest.approx(S_QUARTZ)
 
 
 def test_contrast_at_bounds_and_no_reemission():
@@ -562,7 +623,8 @@ def test_warnings_point_at_the_caller(call):
     with pytest.warns(UserWarning) as caught:
         call()
     assert caught
-    assert all(w.filename == __file__ for w in caught)
+    here = os.path.normcase(__file__)  # drive-letter case varies on Windows
+    assert all(os.path.normcase(w.filename) == here for w in caught)
 
 
 def test_solvent_sld_is_silent():
@@ -633,10 +695,99 @@ def test_nan_fraction_serializes_as_null():
 # ---------------------------------------------------------------------------
 
 
-def test_match_plots_in_and_out_of_range():
+def test_match_plots_in_range():
+    m = contrast_match('C12H25SO4Na@1.01')
+    fig = m.plot(show=False)
+    assert len(fig.data) == 2
+    assert fig.data[1].x[0] == pytest.approx(100.0 * m.d2o_fraction)
+    assert '12.94% D₂O (volume)' in fig.layout.title.text
+    assert fig.layout.xaxis.title.text == 'D₂O fraction (vol%)'
+
+
+@pytest.mark.parametrize(
+    'target, basis', list(itertools.product(['Ni', -3.0], ['volume', 'weight']))
+)
+def test_match_plots_out_of_range_without_marker(target, basis):
     from iquana.plotting import plot_contrast_match
 
-    for material in ('C12H25SO4Na@1.01', 'Ni'):
-        m = contrast_match(material, basis='weight' if material == 'Ni' else 'volume')
-        fig = plot_contrast_match(m, show=False)
-        assert fig.data
+    fig = plot_contrast_match(contrast_match(target, basis=basis), show=False)
+    assert len(fig.data) == 1  # the solvent line only, no match marker
+    assert 'not reachable' in fig.layout.title.text
+    assert min(fig.data[0].x) == 0.0 and max(fig.data[0].x) == 100.0
+
+
+# ---------------------------------------------------------------------------
+# 19. Elements without neutron data
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'material, symbol', [('Po', 'Po'), ('At', 'At'), ('Ra', 'Ra'), ('Fr', 'Fr'), ('PoO2', 'Po')]
+)
+def test_elements_without_neutron_data_raise(material, symbol):
+    with pytest.raises(SldError, match=f'no neutron scattering data for {symbol}'):
+        sld(material, density=5.0)
+
+
+def test_no_neutron_data_raises_through_contrast_and_match():
+    with pytest.raises(SldError, match='Po'):
+        contrast('PoO2@8.9', 'D2O')
+    with pytest.raises(SldError, match='Po'):
+        contrast_match('PoO2', density=8.9)
+
+
+# ---------------------------------------------------------------------------
+# 20. Summaries
+# ---------------------------------------------------------------------------
+
+
+def test_sld_info_summary_rows():
+    info = sld_info('C12D25SO4Na', natural_density=1.01)
+    text = info.format_summary()
+    assert text == str(info)
+    assert text.splitlines()[0] == 'SLD lookup'
+    for label in (
+        'Formula',
+        'Density (g/cm3)',
+        'Natural density (g/cm3)',
+        'Mass (g/mol)',
+        'Molecular volume (Ang^3)',
+        'Scattering length (fm)',
+        'SLD (1e-6/Ang^2)',
+    ):
+        assert label in text
+    assert 'natural density (isotope-scaled)' in text
+    assert 'Wavelength' not in text  # only shown for energy-dependent materials
+
+
+def test_sld_info_summary_shows_wavelength_and_warnings():
+    text = sld_info('Gd').format_summary()
+    assert 'Wavelength (Ang)' in text and '1.798' in text
+    assert 'WARNING [energy_dependent]' in text
+    assert 'WARNING [element_density]' in text
+
+
+def test_sld_info_summary_lists_notes():
+    text = sld_info('30%vol D2O@1.1056 // H2O@0.9982').format_summary()
+    assert 'Mass is per formula unit of the normalised blend.' in text
+
+
+def test_contrast_summary_scalar_and_array():
+    c = contrast('SiO2@2.65', 'D2O')
+    text = c.format_summary()
+    assert text == str(c)
+    assert text.splitlines()[0] == 'Contrast'
+    assert 'A (SiO2@2.65)' in text and 'B (D2O)' in text
+    assert f'{c.delta:.6g}' in text and f'{c.delta_squared:.6g}' in text
+
+    plain = contrast(1.0, 2.0).format_summary()
+    assert 'A (given SLD)' in plain and 'B (given SLD)' in plain
+
+    series = contrast_match('SiO2@2.2').contrast_at(np.linspace(0, 1, 5))
+    assert 'array of 5' in series.format_summary()
+    assert 'B (solvent)' in series.format_summary()
+
+
+def test_contrast_summary_lists_warnings():
+    text = contrast(6.36e-6, 'D2O').format_summary()
+    assert 'WARNING [units]' in text

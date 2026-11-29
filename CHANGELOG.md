@@ -22,8 +22,10 @@ All notable changes to this project are documented in this file.
     `contrast_match(material)` for the D₂O match point, with `contrast_at()`,
     a plot, and the resolved material record kept for provenance.
   - Warns rather than guessing: `element_density`, `energy_dependent`
-    (Cd/Sm/Eu/Gd need `wavelength=`), `strong_absorption`, `out_of_range`
-    (weight-basis match points then NaN), `units`. Match points assume no
+    (Cd/Sm/Eu/Gd need `wavelength=`), `strong_absorption`,
+    `deuterated_density` (a plain density for a D-containing formula),
+    `out_of_range` (the match point is then NaN), `units`. Elements without
+    neutron data (Po, At, Ra, Fr) raise `SldError`. Match points assume no
     labile H/D exchange; the docs say so and point to `periodictable.fasta`.
   - New example `examples/sld_contrast_example.py`; User Guide and API
     reference sections.

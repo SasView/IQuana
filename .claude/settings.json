@@ -8,9 +8,7 @@
       "Bash(gh project item-list:*)",
       "Bash(gh project field-list:*)",
       "Bash(git check-ignore *)",
-      "Bash(wc -l src/iquana/*.py)",
-      "Bash(wc -l src/iquana/*.py src/iquana/*/*.py docs/multifit.md docs/usage.md MD/*.md)",
-      "Bash(wc -l sassafras/*.py)"
+      "Bash(wc -l src/iquana/*.py)"
     ]
   }
 }

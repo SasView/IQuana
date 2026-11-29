@@ -46,6 +46,7 @@ fitter.set_param('sld_solvent', value=sld('D2O'))
 # Deuteration keeps the molar volume, so the density scales with mass.
 print('\nd-SDS, natural_density=1.01:', sld('C12D25SO4Na', natural_density=1.01))
 print('d-SDS, @1.01n suffix:       ', sld('C12D25SO4Na@1.01n'))
+# A plain density for a deuterated formula warns deuterated_density:
 print('d-SDS, naive density=1.01:  ', sld('C12D25SO4Na', density=1.01), ' <- 9% low')
 
 # ============================================================================
@@ -100,11 +101,9 @@ m.plot(show=False)
 # ============================================================================
 # Part 7: a material above pure D2O cannot be matched
 # ============================================================================
-ni = contrast_match('Ni')  # warns out_of_range, keeps the volume extrapolation
-print('\nNi match (volume basis):', ni.d2o_fraction, ni.warning_codes)
-ni_w = contrast_match('Ni', basis='weight')
-print('Ni match (weight basis):', ni_w.d2o_fraction, '(NaN: extrapolation meaningless)')
-ni_w.plot(show=False)
+ni = contrast_match('Ni')  # warns out_of_range; the warning names the extrapolation
+print('\nNi match:', ni.d2o_fraction, ni.warning_codes)  # NaN on either basis
+ni.plot(show=False)
 
 # ============================================================================
 # Part 8: resonant absorbers need a wavelength

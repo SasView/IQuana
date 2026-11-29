@@ -4,7 +4,7 @@ Neutron scattering length densities from ``periodictable``, in IQuana's
 units of 10⁻⁶ Å⁻² (pass 6.36 for D₂O, not 6.36e-6). The density policy
 refuses to guess: compounds need a density, deuterated materials take the
 hydrogenous density as ``natural_density``, and the resonant absorbers
-Cd, Sm, Eu and Gd need a ``wavelength``. See MD/SLD_CALCULATOR_DESIGN.md.
+Cd, Sm, Eu and Gd need a ``wavelength``.
 """
 
 import math
@@ -154,6 +154,7 @@ def _lookup(
         if not text:
             raise SldError("Empty formula; give e.g. 'D2O' or 'SiO2@2.65'.")
         f = _parse(text)
+        formula_object_isotopes = False
         is_mixture = '%' in text
         string_density = is_mixture or '@' in text
         natural_suffix = bool(re.search(r'@\s*[\d.]+\s*n\s*$', text))
@@ -161,11 +162,16 @@ def _lookup(
         text = str(material)
         f = pt.formula(material)
         is_mixture = False
-        nd = getattr(f, 'natural_density', None)
-        natural_suffix = nd is not None and nd != f.density
+        natural_suffix = False
         # str() drops the density, so a fresh parse tells explicit from automatic.
         fresh = pt.formula(text)
         string_density = f.density is not None and f.density != fresh.density
+        # A Formula keeps only the final density, so for a deuterated formula
+        # '@1.01' and '@1.01n' are indistinguishable here (natural_density is
+        # derived from density, not stored); the provenance says so.
+        formula_object_isotopes = string_density and any(
+            a.symbol == 'D' or isinstance(a, pt.core.Isotope) for a in f.atoms
+        )
     else:
         raise TypeError(
             f'material must be a formula string or periodictable.Formula, '
@@ -204,10 +210,18 @@ def _lookup(
         source = 'molecular volume'
     elif string_density:
         if is_mixture:
+            if f.density is None:
+                raise SldError(
+                    f"No density for the mixture '{text}'. For H2O/D2O mixtures use "
+                    'solvent_sld(), or give each component a density '
+                    "('30%wt D2O@1.1056 // H2O@0.9982')."
+                )
             source = 'periodictable mixture'
             notes.append('Mass is per formula unit of the normalised blend.')
         elif natural_suffix:
             source = 'natural density (isotope-scaled)'
+        elif formula_object_isotopes:
+            source = 'periodictable.Formula density (plain or natural not recorded)'
         else:
             source = 'formula @ syntax'
     elif hill in ('H2O', 'D2O'):
@@ -251,6 +265,13 @@ def _lookup(
             f'{_DENSITY_LIMIT:g} g/cm3; looks like kg/m3: pass 1.01 for 1010 kg/m3.'
         )
 
+    no_data = sorted({getattr(a, 'element', a).symbol for a in f.atoms if not a.neutron.has_sld()})
+    if no_data:
+        raise SldError(
+            f'periodictable has no neutron scattering data for {", ".join(no_data)}; '
+            f"cannot compute an SLD for '{text}'."
+        )
+
     energy_dependent = any(atom.neutron.is_energy_dependent for atom in f.atoms)
     effective_wavelength = wavelength if wavelength is not None else DEFAULT_WAVELENGTH
     if energy_dependent and wavelength is None:
@@ -276,11 +297,14 @@ def _lookup(
                 'strongly absorbing, and the real SLD alone is not the whole story.',
             )
         )
-    if source == 'given' and any(a.symbol == 'D' for a in f.atoms):
-        notes.append(
-            'Formula contains D and a plain density was given; for a deuterated '
-            'material the hydrogenous density is usually meant: pass natural_density= '
-            '(or @...n) to scale it by the isotope mass.'
+    if source in ('given', 'formula @ syntax') and any(a.symbol == 'D' for a in f.atoms):
+        warn.append(
+            (
+                'deuterated_density',
+                'Formula contains D and a plain density was given; for a deuterated '
+                'material the hydrogenous density is usually meant: pass natural_density= '
+                '(or @...n) to scale it by the isotope mass.',
+            )
         )
 
     volume = f.mass / (f.density * pt.constants.avogadro_number * 1e-24)
@@ -437,9 +461,9 @@ class ContrastResult:
 class MatchPoint:
     """The D₂O fraction where the solvent matches the material SLD.
 
-    ``d2o_fraction`` is NaN when the match is out of range on the weight
-    basis (its extrapolation is meaningless); the warning carries the
-    volume-basis extrapolation instead. ``material`` keeps the resolved
+    ``d2o_fraction`` is NaN when the material SLD lies outside the H₂O/D₂O
+    range, on either basis; the ``out_of_range`` warning carries the
+    volume-basis extrapolation for reference. ``material`` keeps the resolved
     lookup, or is None for a scalar target.
     """
 
@@ -480,7 +504,7 @@ class MatchPoint:
         if math.isfinite(self.d2o_fraction):
             fraction = f'{self.d2o_fraction:.6g} ({self.basis} basis)'
         else:
-            fraction = f'not reachable on the {self.basis} basis; see warning'
+            fraction = 'not reachable with H2O/D2O; see warning'
         rows = [
             ('Material', self.label or 'given SLD'),
             ('Material SLD (1e-6/Ang^2)', f'{self.sld:.6g}'),
@@ -661,8 +685,9 @@ def contrast_match(
     sugars or anything with OH/NH/COOH the true match point moves with the
     solvent D fraction (see periodictable.fasta for biomolecules). A bare
     H₂O/D₂O target inherits the density overrides, so a pure solvent always
-    matches itself. Out-of-range targets warn; on the weight basis the
-    fraction is then NaN, since its extrapolation is meaningless.
+    matches itself. A target outside the H₂O/D₂O range warns and gives a
+    NaN fraction on either basis; the warning names the volume-basis
+    extrapolation.
     """
     basis = _basis(basis)
     rh = _density(h2o_density, 'h2o_density')
@@ -719,7 +744,7 @@ def contrast_match(
                 f'with H2O/D2O. Volume-basis extrapolation: {xv:.4g}.',
             )
         )
-        x = xv if basis == 'volume' else float('nan')
+        x = float('nan')
     elif basis == 'volume':
         x = (target - sh) / (sd - sh)
     else:

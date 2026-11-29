@@ -778,8 +778,9 @@ print(info)
 
 **Deuterated materials.** Deuteration keeps the molar volume, so the true
 density scales with mass. Give the *hydrogenous* density as
-`natural_density` (or the `@…n` suffix); a plain `density=` for a
-deuterated formula is off by ~9% in SLD:
+`natural_density` (or the `@…n` suffix); a plain `density=` (or `@…`)
+for a deuterated formula is off by ~9% in SLD, and warns
+`deuterated_density`:
 
 ```python
 iquana.sld('C12D25SO4Na', natural_density=1.01)   # 5.824684, correct
@@ -817,9 +818,9 @@ Two caveats the results state explicitly:
   against IQuana's 6.3631: it assumes D₂O at H₂O's molar volume, while
   IQuana uses the measured density.)
 - A material whose SLD lies outside the H₂O/D₂O range (Ni, for instance)
-  cannot be matched: the result warns, keeps the volume-basis
-  extrapolation, and returns NaN on the weight basis, where extrapolation
-  is meaningless.
+  cannot be matched: `d2o_fraction` is NaN on either basis, and the
+  `out_of_range` warning names the volume-basis extrapolation for
+  reference.
 
 The resonant absorbers **Cd, Sm, Eu and Gd** have wavelength-dependent
 SLDs: pass `wavelength=` (Å) for your instrument setting, or read the
