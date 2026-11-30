@@ -420,6 +420,30 @@ from the package root.
         - InvariantResult
         - ModelFreeError
 
+## SLD calculator and contrast
+
+Neutron scattering length densities from `periodictable`, in the same
+10⁻⁶ Å⁻² units as every SLD in IQuana and sasmodels. The functions and
+result types are exported from the package root. Compounds need a density
+(the polymorph matters); deuterated materials take the hydrogenous density
+as `natural_density`; Cd, Sm, Eu and Gd need a `wavelength`. See
+[SLD and contrast](usage.md#sld-calculator-and-contrast) in the User Guide.
+
+::: iquana.sld_calc
+    options:
+      show_root_heading: true
+      show_source: true
+      members:
+        - sld
+        - sld_info
+        - solvent_sld
+        - contrast
+        - contrast_match
+        - SldInfo
+        - ContrastResult
+        - MatchPoint
+        - SldError
+
 ## GenericScatteringCalculator and `iquana.structure`
 
 The orientationally averaged I(q) of a real-space structure (PDB, GRO, SLD or

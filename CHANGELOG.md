@@ -6,6 +6,29 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- **SLD calculator and contrast helper** (roadmap item 3.5), built on
+  `periodictable` (now a base dependency, ≥2.0):
+  - `iquana.sld('D2O')`, `iquana.sld('C12H25SO4Na', density=1.01)` — neutron
+    SLDs as plain floats in 10⁻⁶ Å⁻², ready for `set_param()` and
+    `modelfree.invariant(delta_sld=...)`. Density can ride in the formula
+    (`'SiO2@2.65'`); compounds without a density are refused, not guessed.
+  - Deuterated materials take the hydrogenous density as `natural_density=`
+    (or `@…n`); surfactant/lipid molecular volumes (Å³) as
+    `molecular_volume=`. `sld_info()` returns the full record: density
+    provenance, mass, molecular volume, Σb, imaginary and incoherent parts.
+  - `solvent_sld(fraction, basis='volume'|'weight')` for H₂O/D₂O mixtures,
+    scalar or array, with `h2o_density`/`d2o_density` overrides;
+    `contrast(a, b)` for Δρ and Δρ² at one wavelength;
+    `contrast_match(material)` for the D₂O match point, with `contrast_at()`,
+    a plot, and the resolved material record kept for provenance.
+  - Warns rather than guessing: `element_density`, `energy_dependent`
+    (Cd/Sm/Eu/Gd need `wavelength=`), `strong_absorption`,
+    `deuterated_density` (a plain density for a D-containing formula),
+    `out_of_range` (the match point is then NaN), `units`. Elements without
+    neutron data (Po, At, Ra, Fr) raise `SldError`. Match points assume no
+    labile H/D exchange; the docs say so and point to `periodictable.fasta`.
+  - New example `examples/sld_contrast_example.py`; User Guide and API
+    reference sections.
 - **SESANS and reduced SEMSANS data.** A `.ses` file loads and fits with the
   usual workflow (`load_data`, `set_model`, `fit`, `plot_results`): sasmodels
   turns any I(Q) model into ln(P/P₀)/(tλ²) through its Hankel transform. See

@@ -1383,3 +1383,56 @@ def plot_invariant(result, show: bool | None = None) -> go.Figure:
     if resolve_show(show):
         fig.show()
     return fig
+
+
+def plot_contrast_match(match, show: bool | None = None) -> go.Figure:
+    """Plot the solvent SLD against D₂O percent with the material line and crossing.
+
+    Args:
+        match: A MatchPoint (duck-typed: needs sld, d2o_fraction, basis,
+            solvent_range, contrast_at).
+        show: Same display convention as plot_results().
+    """
+    percent = np.linspace(0.0, 100.0, 101)
+    solvent = match.contrast_at(percent / 100.0).sld_b
+    fig = go.Figure(go.Scatter(x=percent, y=solvent, mode='lines', name='H₂O/D₂O solvent'))
+    fig.add_hline(
+        y=match.sld,
+        line_dash='dash',
+        line_color='gray',
+        annotation_text=f'material SLD {match.sld:.4g}',
+    )
+    if np.isfinite(match.d2o_fraction):
+        fig.add_trace(
+            go.Scatter(
+                x=[100.0 * match.d2o_fraction],
+                y=[match.sld],
+                mode='markers',
+                name='Match point',
+                marker={'size': 12, 'symbol': 'x', 'color': 'red'},
+            )
+        )
+        title = f'Contrast match: {100.0 * match.d2o_fraction:.4g}% D₂O ({match.basis})'
+    else:
+        lo, hi = match.solvent_range
+        fig.add_annotation(
+            x=50,
+            y=match.sld,
+            text=f'material SLD {match.sld:.4g} is outside the solvent range '
+            f'{lo:.4g} to {hi:.4g} — not reachable with H₂O/D₂O',
+            showarrow=False,
+            yshift=20,
+        )
+        title = 'Contrast match: not reachable with H₂O/D₂O'
+    basis_label = 'vol%' if match.basis == 'volume' else 'wt%'
+    fig.update_layout(
+        title=title,
+        xaxis_title=f'D₂O fraction ({basis_label})',
+        yaxis_title='SLD (10⁻⁶ Å⁻²)',
+        template='plotly_white',
+        height=500,
+        width=800,
+    )
+    if resolve_show(show):
+        fig.show()
+    return fig

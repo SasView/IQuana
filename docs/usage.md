@@ -763,6 +763,87 @@ weights do to the reported uncertainties, and the CSV export. A runnable
 walkthrough is in `examples/simultaneous_fitting_example.py` and
 `notebooks/simultaneous_fitting.ipynb`.
 
+### SLD Calculator and Contrast
+
+Every SANS analysis starts by looking up scattering length densities.
+`iquana.sld()` returns them as plain floats in 10⁻⁶ Å⁻², the same units as
+every sasmodels parameter, so they drop straight into a fit:
+
+```python
+import iquana
+
+iquana.sld('D2O')                          # 6.363093 (20 C, 1.1056 g/cm³)
+iquana.sld('C12H25SO4Na', density=1.01)    # 0.336110
+iquana.sld('SiO2@2.65')                    # quartz; amorphous silica is 2.2!
+
+fitter.set_param('sld', value=iquana.sld('SiO2', density=2.65))
+fitter.set_param('sld_solvent', value=iquana.sld('D2O'))
+```
+
+Compounds have no default density — the polymorph matters, so IQuana asks
+rather than guesses. H₂O and D₂O use the 20 °C values 0.9982 and
+1.1056 g/cm³; elements use periodictable's standard-state density and warn
+that a different phase needs `density=`. The full record (density source,
+molar mass, molecular volume, scattering length Σb, imaginary and
+incoherent parts) is one call away:
+
+```python
+info = iquana.sld_info('C12H25SO4Na', density=1.01)
+print(info)
+```
+
+**Deuterated materials.** Deuteration keeps the molar volume, so the true
+density scales with mass. Give the *hydrogenous* density as
+`natural_density` (or the `@…n` suffix); a plain `density=` (or `@…`)
+for a deuterated formula is off by ~9% in SLD, and warns
+`deuterated_density`:
+
+```python
+iquana.sld('C12D25SO4Na', natural_density=1.01)   # 5.824684, correct
+iquana.sld('C12D25SO4Na@1.01n')                   # the same
+```
+
+Surfactant and lipid literature gives molecular volumes (Å³) instead of
+densities: `iquana.sld('C12H25SO4Na', molecular_volume=474.1)`.
+
+**Contrast variation.** `solvent_sld()` mixes H₂O and D₂O (ideal mixing,
+volume basis by default — weight basis is one argument away, and the two
+differ by ~10% at 30%). It accepts arrays, so a contrast series is one
+call. `contrast()` gives Δρ and Δρ² for the invariant; `contrast_match()`
+finds the D₂O fraction where the solvent matches the material:
+
+```python
+import numpy as np
+
+iquana.solvent_sld(np.linspace(0, 1, 11))         # a contrast series
+c = iquana.contrast('SiO2@2.65', 'D2O')
+inv = iquana.modelfree.invariant(data, delta_sld=c.delta)
+
+m = iquana.contrast_match('C12H25SO4Na', density=1.01)
+m.d2o_fraction        # 0.1294 → 12.94 vol% D2O
+m.contrast_at(1.0)    # the contrast at 100% D2O, for planning
+m.plot()
+```
+
+Two caveats the results state explicitly:
+
+- The match point assumes **no labile H/D exchange** with the solvent.
+  For proteins, nucleic acids, sugars — anything with OH, NH or COOH — the
+  true match point moves with the solvent D fraction; see
+  `periodictable.fasta` for biomolecules. (fasta's D₂O SLD is 6.3867
+  against IQuana's 6.3631: it assumes D₂O at H₂O's molar volume, while
+  IQuana uses the measured density.)
+- A material whose SLD lies outside the H₂O/D₂O range (Ni, for instance)
+  cannot be matched: `d2o_fraction` is NaN on either basis, and the
+  `out_of_range` warning names the volume-basis extrapolation for
+  reference.
+
+The resonant absorbers **Cd, Sm, Eu and Gd** have wavelength-dependent
+SLDs: pass `wavelength=` (Å) for your instrument setting, or read the
+`energy_dependent` warning and the 1.798 Å default it names. For work at
+another temperature, `solvent_sld()` and `contrast_match()` take
+`h2o_density=`/`d2o_density=` overrides (25 °C: 0.99705 and 1.1044).
+
 ### Model-Free Analysis
 
 `iquana.modelfree` answers the first questions about a curve before any model

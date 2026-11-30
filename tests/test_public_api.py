@@ -53,6 +53,15 @@ class TestPublicApi(unittest.TestCase):
             'ModelFreeError',
             'AnnularAverage',
             'AnisotropyFit',
+            'sld',
+            'sld_info',
+            'solvent_sld',
+            'contrast',
+            'contrast_match',
+            'SldInfo',
+            'ContrastResult',
+            'MatchPoint',
+            'SldError',
         }
         self.assertLessEqual(expected, set(iquana.__all__))
 
