@@ -396,8 +396,9 @@ def circular_average(
 
     Args:
         data: A 2D dataset, as ``set_data()`` accepts it.
-        qmin, qmax: Use only pixels with qmin ≤ |Q| ≤ qmax. A bin that a limit
-            cuts through is left out whole (NaN).
+        qmin: Use only pixels with |Q| ≥ qmin. A bin that a limit cuts through
+            is left out whole (NaN).
+        qmax: Use only pixels with |Q| ≤ qmax, as for *qmin*.
         bins: The Q grid. ``None`` (default) makes bins as wide as the local
             pixel pitch, from Q = 0 outward. An integer makes that many equal
             bins from the smallest |Q| to the largest (equal in log Q with
@@ -467,7 +468,12 @@ def sector_average(
             ``mirror=True`` and at most 180 without.
         mirror: Also use the sector on the other side of the beam (phi +
             180), pooled with this one. The result never has negative Q.
-        Other arguments: as :func:`circular_average`.
+        qmin: As :func:`circular_average`.
+        qmax: As :func:`circular_average`.
+        bins: As :func:`circular_average`.
+        log: As :func:`circular_average`.
+        mask: As :func:`circular_average`.
+        mask_convention: As :func:`circular_average`.
 
     Returns:
         A fit-ready ``Data1D``, as :func:`circular_average`.
@@ -838,10 +844,12 @@ def annular_average(
 
     Args:
         data: A 2D dataset, as ``set_data()`` accepts it.
-        qmin, qmax: The ring, in 1/Å.
+        qmin: Inner edge of the ring, in 1/Å.
+        qmax: Outer edge of the ring, in 1/Å.
         bins: Number of angular bins over the full circle (36 = 10° bins). A
             bin is centred on 0°.
-        mask, mask_convention: As :func:`circular_average`.
+        mask: As :func:`circular_average`.
+        mask_convention: As :func:`circular_average`.
 
     Returns:
         An :class:`AnnularAverage`. It is not a ``Data1D``: I(φ) cannot be

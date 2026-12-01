@@ -53,7 +53,7 @@ Limitations:
 import numbers
 import operator
 import warnings
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from sasdata.dataloader.data_info import Data1D, Data2D
@@ -70,6 +70,9 @@ from .loader import has_real_data, load_sans_data, normalize_sans_data
 from .provenance import add_process
 from .sesans import sesans
 from .view import is_sesans
+
+if TYPE_CHECKING:
+    import plotly.graph_objects as go
 
 __all__ = [
     'load',
@@ -286,7 +289,7 @@ def plot_cuts(
     mask_convention: str | None = None,
     log_scale: bool = True,
     show: bool | None = None,
-):
+) -> 'go.Figure':
     """Draw the regions of *cuts* on the 2D image *data*, next to their curves.
 
     One figure: the image with each region outlined in the colour of its
