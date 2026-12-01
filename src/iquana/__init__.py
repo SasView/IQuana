@@ -2,7 +2,7 @@
 SANS Model Fitter - A flexible template for fitting SANS data with SasModels
 """
 
-__version__ = '0.7.0'
+__version__ = '0.7.1'
 
 from . import examples, modelfree, structure
 from . import inversion as pr_inversion

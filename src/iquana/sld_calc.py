@@ -612,8 +612,10 @@ def solvent_sld(
         d2o_fraction: D₂O fraction in [0, 1] (0.30 for 30%); a real scalar
             or array-like of any shape, returned element-wise.
         basis: 'volume' (default, how contrast series are made) or 'weight'.
-        h2o_density, d2o_density: g/cm³, defaulting to the 20 °C values
-            0.9982 and 1.1056; override for another temperature.
+        h2o_density: H₂O density in g/cm³, defaulting to the 20 °C value
+            0.9982; override for another temperature.
+        d2o_density: D₂O density in g/cm³, defaulting to the 20 °C value
+            1.1056; override for another temperature.
     """
     basis = _basis(basis)
     rh = _density(h2o_density, 'h2o_density')

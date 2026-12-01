@@ -781,7 +781,8 @@ class IQuana:
             half_width: Half the opening in degrees (default 10, which mixes
                 in 1 % of the perpendicular direction on sin² data).
             mirror: Also use the sector on the other side of the beam.
-            bins, log: As :meth:`circular_average`.
+            bins: As :meth:`circular_average`.
+            log: As :meth:`circular_average`.
 
         See :func:`iquana.data_ops.sector_average` for the rules and the
         table of what a sector measures on anisotropic data.
@@ -800,7 +801,8 @@ class IQuana:
         ``ring.fit_sin2()`` measures the anisotropy.
 
         Args:
-            qmin, qmax: The ring, in 1/Å.
+            qmin: Inner edge of the ring, in 1/Å.
+            qmax: Outer edge of the ring, in 1/Å.
             bins: Number of angular bins over the full circle (36 = 10°).
         """
         return averaging.angular_average(self._cut_image('annular_average'), qmin, qmax, bins)
