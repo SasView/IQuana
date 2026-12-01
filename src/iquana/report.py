@@ -30,6 +30,31 @@ DEFAULT_CORRELATION_THRESHOLD = 0.95
 __all__ = ['FitReport', 'DEFAULT_CORRELATION_THRESHOLD']
 
 
+def parameter_block(entries: list[tuple[str, float, float | None, bool]]) -> dict[str, dict]:
+    """Parameters in the fit engines' shape, from ``(name, value, stderr, fitted)``.
+
+    For results that are not model fits (model-free fits, ``fit_sin2``), so
+    their :class:`FitReport` reads like a model fit's.
+    """
+    from .fitting.bumps_engine import format_uncertainty
+
+    block = {}
+    for name, value, err, fitted in entries:
+        stderr = float(err) if fitted and err is not None else 0.0
+        block[name] = {
+            'value': float(value),
+            'stderr': stderr,
+            'formatted': (
+                format_uncertainty(float(value), stderr)
+                if fitted and math.isfinite(stderr) and stderr > 0
+                else f'{float(value):.6g}' + ('' if fitted else ' (fixed)')
+            ),
+            'fixed': not fitted,
+            'linked_to': None,
+        }
+    return block
+
+
 def json_safe(value: Any) -> Any:
     """Convert *value* into something ``json.dumps(..., allow_nan=False)`` accepts.
 
@@ -129,6 +154,7 @@ class FitReport:
     cov_source: str | None = None
     on_bounds: list[tuple[str, str]] = field(default_factory=list)
     posterior: PosteriorSummary | None = None
+    notes: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.cov is not None:
@@ -308,6 +334,8 @@ class FitReport:
         quality = self._quality_rows(symbol)
         width = max(len(label) for label, _ in quality)
         lines.extend(f'{label:<{width}}  {value}' for label, value in quality)
+        if self.notes:
+            lines.extend(['', 'Notes:', *(f'  - {note}' for note in self.notes)])
 
         rows = self._parameter_rows()
         if rows:
@@ -365,6 +393,8 @@ class FitReport:
             f'| {escape_markdown_cell(label)} | {escape_markdown_cell(value)} |'
             for label, value in self._quality_rows(symbol)
         )
+        if self.notes:
+            out.extend(['', *(f'- {escape_markdown_cell(note)}' for note in self.notes)])
 
         rows = self._parameter_rows(arrow='->')
         if rows:
@@ -425,6 +455,9 @@ class FitReport:
                 f'<td style="{cell}">{escape_html_cell(value)}</td></tr>'
             )
         parts.append('</table>')
+        if self.notes:
+            items = ''.join(f'<li>{escape_html_cell(note)}</li>' for note in self.notes)
+            parts.append(f'<ul>{items}</ul>')
 
         rows = self._parameter_rows()
         if rows:
@@ -534,6 +567,7 @@ class FitReport:
             ],
             'on_bounds': [{'parameter': name, 'bound': side} for name, side in self.on_bounds],
             'posterior': posterior,
+            'notes': list(self.notes),
         }
         return json_safe(payload)
 

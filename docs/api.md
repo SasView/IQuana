@@ -17,12 +17,17 @@ The main class for SANS data fitting.
         - load_data
         - set_data
         - is_2d
+        - is_sesans
         - mask_ring
         - mask_box
         - mask_invalid
         - set_mask
         - reset_mask
         - get_mask
+        - circular_average
+        - sector_average
+        - annular_average
+        - plot_cuts
         - set_q_range
         - reset_q_range
         - get_q_range
@@ -104,6 +109,7 @@ Returned by `IQuana.fit_series()`: one row per dataset of a series fit. See the
       show_source: true
       members:
         - parameters
+        - is_sesans
         - flagged
         - warnings
         - table
@@ -328,7 +334,9 @@ while displays that need the samples themselves raise instead of inventing them.
 
 Dataset arithmetic: add, subtract, multiply and divide datasets (or a dataset
 and a scalar) with propagated uncertainties, returning fit-ready `Data1D`
-objects.
+objects. And the 2D-to-1D averages: circular and sector averages, which return
+fit-ready `Data1D` objects, and the annular average I(φ). `sesans()` builds a
+SESANS dataset from arrays (see [SESANS and SEMSANS](sesans.md)).
 
 ::: iquana.data.ops
     options:
@@ -340,6 +348,24 @@ objects.
         - subtract
         - multiply
         - divide
+        - circular_average
+        - sector_average
+        - annular_average
+        - plot_cuts
+        - sesans
+
+## AnnularAverage and AnisotropyFit
+
+I(φ) inside a ring, from `annular_average()`, and its fit to
+I = A + B·sin²(φ − φ₀). Both are exported from the package root.
+
+::: iquana.data.averaging
+    options:
+      show_root_heading: true
+      show_source: true
+      members:
+        - AnnularAverage
+        - AnisotropyFit
 
 
 ## pr_inversion
@@ -369,12 +395,61 @@ estimation and D_max exploration.
         - REGULARIZERS
         - SASVIEW_N_REG
 
+## modelfree
+
+Model-free first-look analysis: Guinier, power law, Porod, Kratky and the
+scattering invariant. The result types and `ModelFreeError` are also exported
+from the package root.
+
+::: iquana.modelfree
+    options:
+      show_root_heading: true
+      show_source: true
+      members:
+        - guinier
+        - power_law
+        - porod
+        - kratky
+        - invariant
+        - ModelFreeResult
+        - ModelFreeFit
+        - GuinierResult
+        - PowerLawResult
+        - PorodResult
+        - KratkyCurve
+        - InvariantResult
+        - ModelFreeError
+
+## SLD calculator and contrast
+
+Neutron scattering length densities from `periodictable`, in the same
+10⁻⁶ Å⁻² units as every SLD in IQuana and sasmodels. The functions and
+result types are exported from the package root. Compounds need a density
+(the polymorph matters); deuterated materials take the hydrogenous density
+as `natural_density`; Cd, Sm, Eu and Gd need a `wavelength`. See
+[SLD and contrast](usage.md#sld-calculator-and-contrast) in the User Guide.
+
+::: iquana.sld_calc
+    options:
+      show_root_heading: true
+      show_source: true
+      members:
+        - sld
+        - sld_info
+        - solvent_sld
+        - contrast
+        - contrast_match
+        - SldInfo
+        - ContrastResult
+        - MatchPoint
+        - SldError
+
 ## GenericScatteringCalculator and `iquana.structure`
 
 The orientationally averaged I(q) of a real-space structure (PDB, GRO, SLD or
 VTK file) by the exact Debye formula. `iquana.GenericScatteringCalculator` and
-the names in `iquana.structure` are the [SincCity](https://easyscience.github.io/SincCity/)
-package's own objects; its [API reference](https://easyscience.github.io/SincCity/)
+the names in `iquana.structure` are the [SincCity](https://sasview.github.io/SincCity/)
+package's own objects; its [API reference](https://sasview.github.io/SincCity/)
 documents them. See [Scattering from a Structure](usage.md#scattering-from-a-structure-generic-scattering-calculator)
 for how a computed curve reaches a fit.
 

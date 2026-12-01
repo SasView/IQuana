@@ -42,8 +42,50 @@ class TestPublicApi(unittest.TestCase):
             'PrEstimationError',
             'GenericScatteringCalculator',
             'structure',
+            'modelfree',
+            'ModelFreeResult',
+            'ModelFreeFit',
+            'GuinierResult',
+            'PowerLawResult',
+            'PorodResult',
+            'InvariantResult',
+            'KratkyCurve',
+            'ModelFreeError',
+            'AnnularAverage',
+            'AnisotropyFit',
+            'sld',
+            'sld_info',
+            'solvent_sld',
+            'contrast',
+            'contrast_match',
+            'SldInfo',
+            'ContrastResult',
+            'MatchPoint',
+            'SldError',
         }
         self.assertLessEqual(expected, set(iquana.__all__))
+
+    def test_data_ops_exposes_the_averages(self):
+        from iquana import data_ops
+
+        for name in ('circular_average', 'sector_average', 'annular_average', 'plot_cuts'):
+            self.assertIn(name, data_ops.__all__)
+            self.assertTrue(callable(getattr(data_ops, name)), name)
+
+    def test_fitter_exposes_the_averages(self):
+        for name in ('circular_average', 'sector_average', 'annular_average', 'plot_cuts'):
+            self.assertTrue(callable(getattr(iquana.IQuana, name)), name)
+
+    def test_modelfree_api(self):
+        from iquana import modelfree
+
+        for name in ('guinier', 'power_law', 'porod', 'kratky', 'invariant'):
+            self.assertTrue(callable(getattr(modelfree, name)), name)
+        self.assertTrue(issubclass(iquana.ModelFreeError, ValueError))
+        self.assertIs(modelfree.InsufficientDataError, iquana.InsufficientDataError)
+        self.assertTrue(issubclass(iquana.GuinierResult, iquana.ModelFreeFit))
+        self.assertFalse(issubclass(iquana.InvariantResult, iquana.ModelFreeFit))
+        self.assertFalse(hasattr(iquana.KratkyCurve, 'report'))
 
     def test_module_aliases_resolve_to_canonical_modules(self):
         from iquana import data_ops, pr_inversion

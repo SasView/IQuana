@@ -2,82 +2,138 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.6.2] - 2026-11-20
+## [0.7.0] - 2026-12-01
 
 ### Added
 
-- **Series fitting.** `IQuana.fit_series()` fits many 1D datasets one by one
-  with the setup of a configured fitter (the template) and returns a
-  `SeriesResult`: a table of the varied parameters, their uncertainties and
-  reduced χ² against a series variable such as temperature, time or
-  concentration. See `docs/series.md`.
-  - The datasets are a file pattern with `*` and an optional `{name}`
-    placeholder that reads the series value from each file name
-    (`'scan/T_{temperature}K.dat'`), a list of paths and in-memory datasets,
-    or a single path. The value can also be a list (`values=[...]`) or a
-    metadata path read from every file (`values='sample.temperature'`).
-  - A pattern is sorted by value, or by natural file name with
-    `order='name'` for hysteresis loops and cool-then-heat scans.
-  - `start='previous'` (default) starts each fit from the last usable row;
-    `start='template'` starts every fit from the template.
-  - A dataset that fails to load or fit becomes a failed row and the run
-    goes on; Ctrl-C returns the rows finished so far.
-  - Flags (`failed`, `unconverged`, `out_of_bounds`, `bound`, `jump`) mark the
-    rows to look at; `series.flagged()` lists them with the reason.
-  - `series.plot()` draws the parameters against the variable;
-    `series.plot_fits()` overlays data and fits for chosen rows.
-  - `series.fitter(row)` opens any row as a normal `IQuana`, and
-    `series.update(row, fitter)` writes a repaired fit back.
-  - `series.save_analysis()` / `SeriesResult.load_analysis()` store each row
-    as a complete single analysis; `series.table()`, `to_dataframe()` and
-    `save_table()` export the numbers.
-  - Walkthroughs: `examples/series_fitting_example.py` and
-    `notebooks/series_fitting.ipynb`.
+- **SLD calculator and contrast helper** (roadmap item 3.5), built on
+  `periodictable` (now a base dependency, ≥2.0):
+  - `iquana.sld('D2O')`, `iquana.sld('C12H25SO4Na', density=1.01)` — neutron
+    SLDs as plain floats in 10⁻⁶ Å⁻², ready for `set_param()` and
+    `modelfree.invariant(delta_sld=...)`. Density can ride in the formula
+    (`'SiO2@2.65'`); compounds without a density are refused, not guessed.
+  - Deuterated materials take the hydrogenous density as `natural_density=`
+    (or `@…n`); surfactant/lipid molecular volumes (Å³) as
+    `molecular_volume=`. `sld_info()` returns the full record: density
+    provenance, mass, molecular volume, Σb, imaginary and incoherent parts.
+  - `solvent_sld(fraction, basis='volume'|'weight')` for H₂O/D₂O mixtures,
+    scalar or array, with `h2o_density`/`d2o_density` overrides;
+    `contrast(a, b)` for Δρ and Δρ² at one wavelength;
+    `contrast_match(material)` for the D₂O match point, with `contrast_at()`,
+    a plot, and the resolved material record kept for provenance.
+  - Warns rather than guessing: `element_density`, `energy_dependent`
+    (Cd/Sm/Eu/Gd need `wavelength=`), `strong_absorption`,
+    `deuterated_density` (a plain density for a D-containing formula),
+    `out_of_range` (the match point is then NaN), `units`. Elements without
+    neutron data (Po, At, Ra, Fr) raise `SldError`. Match points assume no
+    labile H/D exchange; the docs say so and point to `periodictable.fasta`.
+  - New example `examples/sld_contrast_example.py`; User Guide and API
+    reference sections.
+- **SESANS and reduced SEMSANS data.** A `.ses` file loads and fits with the
+  usual workflow (`load_data`, `set_model`, `fit`, `plot_results`): sasmodels
+  turns any I(Q) model into ln(P/P₀)/(tλ²) through its Hankel transform. See
+  `docs/sesans.md`.
+  - `data_ops.sesans(spin_echo_length, polarisation=... | depolarisation=...,
+    error=, wavelength=, acceptance=, thickness=)` builds a dataset from
+    arrays, such as reduced SEMSANS visibility ratios.
+  - `IQuana.is_sesans` and `SeriesResult.is_sesans` say which kind of data is
+    held.
+  - `set_q_range()` takes spin-echo lengths for SESANS data, and the range,
+    masks and NaN points are honoured by every engine, `fit_bayesian()`, the
+    plots and the export. sasmodels ignores them for SESANS data; IQuana
+    selects the points itself while the transform keeps the whole grid, so a
+    kept point's curve does not depend on the range.
+  - A fit warns when the curve depends on the transform's integration limit
+    (structure much smaller than the first spin-echo step), and still returns
+    its result.
+  - Linear axes, SESANS labels, a "Transform" line instead of the resolution
+    mode, and SESANS column names in `save_results()`
+    (`spin_echo_length,depolarisation,error,fit,residual`).
+  - `fit_series()` fits SESANS series; a series holds one kind of data.
+  - `notebooks/sesans_fitting.ipynb` and `examples/sesans_example.py`.
+
+- **2D to 1D: circular, sector and annular averages** (roadmap item 3.3):
+  - `IQuana.circular_average()`, `sector_average(phi, half_width=10,
+    mirror=True)` and `annular_average(qmin, qmax, bins=36)`, using the
+    fitter's pixel selection, Q range and resolution setting; the same three
+    as functions in `data_ops`, with `mask=` and `mask_convention=`, for a bare
+    dataset.
+  - The I(Q) cuts are fit-ready `Data1D` objects: they go into `set_data()`,
+    `MultiFitter.add()`, `fit_series()`, `modelfree`, P(r) and
+    `data_ops.subtract()` as they are, and carry the image's metadata and a
+    provenance record.
+  - One Q grid per image, from the local pixel pitch by default (merged
+    multi-distance images get one width per pitch), so every cut of one image
+    has the same Q values. `bins=` takes a number (with `log=True`), edges, an
+    earlier cut (to put a second file on the first one's grid) or any `Data1D`
+    (to land on the points of a reduced 1D file). Empty bins, and bins a mask
+    or a Q limit cuts through, are NaN and masked.
+  - dQ from the file's radial width or the fitter's pinhole setting, plus the
+    spread of |Q| inside each bin.
+  - `AnnularAverage` (I(φ)) with `fit_sin2()`, which returns an
+    `AnisotropyFit`: A, B and φ₀ of I = A + B·sin²(φ − φ₀), with errors, a
+    summary, a `FitReport` and a plot. Both exported from the package root.
+  - `plot_cuts()` (fitter method and `data_ops` function): the regions
+    outlined on the image next to the curves.
+  - Named warnings: `uncertainties_from_scatter`, `zero_uncertainty_pixels`,
+    `one_sided`, `sides_differ`, `partial_ring`, `uneven_ring`,
+    `weak_anisotropy`, and `shared_pixels` from arithmetic on cuts of one
+    image that share pixels.
+  - `notebooks/averaging_2d.ipynb` and `examples/averaging_example.py`; a
+    "From 2D to 1D" section, with "Differences from SasView", in the user
+    guide.
 
 ### Changed
 
-- `fit()` refuses a model with no free parameter before calling the engine,
-  with a message that says what to set. It used to fail inside bumps with
-  `max() iterable argument is empty`.
-- `fit()` refuses an unknown `method=` for the chosen engine before touching
-  the data, and a dataset with no point selected (all masked, invalid or
-  outside the Q range). Both engines used to "fit" such a dataset and report
-  chi-squared = 0.
-- `set_q_range()` treats an infinite end as open, so `qmax=float('inf')`
-  saves and reloads with its fit result.
-- `save_analysis()` records the Q range as it was requested: an end left
-  open in `set_q_range()` is written as `null` and resolves against the data
-  the analysis is reloaded with. `set_q_range(qmin=0.03)` on data ending at
-  0.2 used to be saved as `qmax = 0.2`, which cut a wider dataset given with
-  `load_analysis(path, data=...)`. Files written before keep their two
-  numbers. A range that did not come from `set_q_range()` (limits carried by
-  a dataset given to `set_data()`) is saved too; it used to be lost, and the
-  reopened analysis dropped its result.
-- `load_analysis()` accepts a saved parameter value outside its bounds with a
-  warning, instead of refusing the file. `method='leastsq'` ignores bounds and
-  can end there, so such analyses could not be reopened. `fit()` still refuses
-  to start from such a value.
-- The fit report is only built when it will be printed, so fits under
-  `set_verbosity('quiet')` no longer pay for rendering it.
+- `plot_model()`, `plot_results()`, `compare()` and
+  `plot_posterior_predictive()` take `log_scale=None` by default, meaning log
+  axes for I(Q) data (as before) and linear for SESANS data. An explicit
+  `log_scale=True` on SESANS data is refused.
+- A SESANS analysis is saved as schema version 4 (`data.measurement`, and the
+  wavelengths and acceptance of an in-memory dataset). I(Q) analyses stay at
+  version 3, so 0.6 keeps reading them. A SESANS analysis saved by an earlier
+  version loads without its fit result, which ignored the fit range.
+- SESANS data refuses what does not apply to it: a resolution mode other than
+  `'data'`, a weighting other than `'dI'` (on the setters and on loading), a
+  free `background`, a custom `q=` grid, `MultiFitter` and `data_ops`
+  arithmetic.
+- `data_ops` arithmetic refuses a first operand without dQ when the second has
+  it, with a message, instead of failing inside sasdata with a `TypeError`.
+- The 1D data summary says "151 (104 with data)" for a curve with NaN rows.
+- The "1D only" messages of `MultiFitter`, `fit_series()`, `data_ops`,
+  `modelfree` and P(r) point at the averages.
 
-### Fixed
-
-- `load_data()` on a text file with no readable data points raises a
-  `ValueError` that names the file, instead of a `TypeError` from numpy
-  (`ufunc 'isnan' not supported`).
-- A fit with a parameter shared between components
-  (`set_models(..., shared=['sld'])`) reported that parameter as fixed: its
-  linked copy overwrote the fitted entry in the result.
-
-## [0.6.0] - 2026-11-12
-
-This release adds 2D data and magnetic (polarised) SANS
-([#21](https://github.com/SasView/IQuana/issues/21)), and the Generic
-Scattering Calculator. 1D analyses behave as before, and analysis files
-written by 0.5 keep their fit results.
+## [0.6.0] - 2026-11-20
 
 ### Added
 
+- **Model-free first-look analysis**, `iquana.modelfree` (roadmap item 3.2):
+  - `guinier()`: Rg and I(0), or the cross-section of a rod (`kind='rod'`) or
+    the thickness of a sheet (`kind='sheet'`). Without `qmax` the window grows
+    until q·R reaches `qr_limit` (1.3 for the standard law). Warns when the
+    data do not reach the Guinier plateau, and when ln I bends down
+    (repulsion) or up (elongation, polydispersity, aggregation) beyond what a
+    compact particle shows.
+  - `power_law()`: I − B = A·q⁻ⁿ over a window, with a fixed background (log
+    fit, with a `low_signal` warning near the background) or a fitted one.
+  - `porod()`: the Porod constant and the flat background in one fit, with a
+    free-exponent check, and `specific_surface(delta_sld)`.
+  - `kratky()`: q²·I, or the dimensionless form with the Guinier-law peak
+    marked.
+  - `invariant()`: Q* with Guinier, Porod or power-law extrapolations; the
+    volume fraction (both Babinet roots) from `delta_sld`; the specific
+    surface by the Porod route and, with a known `volume_fraction`, by the
+    scale-free route. The uncertainty is propagated once from the intensities
+    through every fit, so shared points and a fitted background count once.
+  - Every result has `format_summary()`, `to_dict()`, `save_csv()`, `plot()`
+    and named warnings; the three fits also have `report()`, a `FitReport`
+    like a model fit's. Chained calls must use one background and one
+    dataset, and refuse otherwise. Slit-smeared, 2D and SESANS data are
+    refused.
+  - `notebooks/first_look.ipynb` and `examples/modelfree_example.py`.
+- The result types and `ModelFreeError` are exported from the package root.
+- `FitReport.notes`: free-text notes, rendered in every format and included
+  in `to_dict()`. Reports without notes are unchanged.
 - **2D data.** `load_data()` and `set_data()` accept 2D detector images.
   `plot_model()` and `plot_results()` draw data, model and residual
   heatmaps; `fit()`, `fit_bayesian()`, `calculate()`, `save_results()`,
@@ -128,6 +184,11 @@ written by 0.5 keep their fit results.
 
 ### Changed
 
+- P(r) inversion and the model-free analyses share one data preparation,
+  `iquana.data.prepare`. P(r) behaves as before; its "points dropped"
+  warning now names the P(r) inversion. `InsufficientDataError` is now
+  defined there (`__module__` is `iquana.data.prepare`); every import path
+  still works.
 - The analysis file schema is version 3. It adds `data.dimension`, a `mask`
   section, the arrays of an in-memory 1D dataset (`data.arrays`) and, only
   when used, `configuration.magnetism` and `resolution.accuracy`. Versions 1

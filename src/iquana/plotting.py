@@ -8,7 +8,7 @@ from plotly.subplots import make_subplots
 
 from .console import logger
 from .data.loader import get_fit_index, has_real_data
-from .data.view import is_2d
+from .data.view import AxisText, axis_text, is_2d
 from .results import (
     MIN_POSTERIOR_PARAMETER_COUNT,
     FitResultContract,
@@ -80,6 +80,22 @@ def resolve_show(show: bool | None) -> bool:
     return not _running_in_notebook() if show is None else show
 
 
+def resolve_log_scale(log_scale: bool | None, axes: AxisText) -> bool:
+    """The axis type a plot uses: *log_scale* as given, or the data's own when None.
+
+    SESANS data is negative, so log axes cannot show it and an explicit
+    ``log_scale=True`` is refused rather than drawing an empty plot.
+    """
+    if log_scale is None:
+        return axes.log_axes
+    if log_scale and not axes.log_axes:
+        raise ValueError(
+            f'{axes.measurement} data is drawn on linear axes: its values are negative, '
+            'which a log axis cannot show. Leave log_scale out or pass log_scale=False.'
+        )
+    return bool(log_scale)
+
+
 def format_reduced_chisq(reduced_chisq: float, dof: int, symbol: str = 'χ²') -> str:
     """Format a *reduced* chi-squared for titles and logged summaries.
 
@@ -103,7 +119,7 @@ def plot_fit(
     fit_result: FitResultContract | None,
     model_name: str | None,
     show_residuals: bool = True,
-    log_scale: bool = True,
+    log_scale: bool | None = None,
     show: bool | None = None,
     show_components: bool = False,
     *,
@@ -125,9 +141,13 @@ def plot_fit(
             ``data.dy``, the file's own dI. Defaults to *data*.
         weighting_mode: The weighting the residuals were computed under.
             ``'none'`` labels the residual axis in intensity units.
+        log_scale: Log axes; None follows the data (see :func:`resolve_log_scale`).
     """
     if data is None:
         raise ValueError('No data to plot. Use load_data() first.')
+    axes = axis_text(data)
+    log_scale = resolve_log_scale(log_scale, axes)
+    axis_type = 'log' if log_scale else 'linear'
 
     if is_2d(data):
         from .plotting2d import plot_fit_2d
@@ -171,11 +191,11 @@ def plot_fit(
             )
         )
         fig.update_layout(
-            title='SANS Data',
-            xaxis_title='Q (Å⁻¹)',
-            yaxis_title='I(Q)',
-            xaxis_type='log' if log_scale else 'linear',
-            yaxis_type='log' if log_scale else 'linear',
+            title=f'{axes.measurement} Data',
+            xaxis_title=axes.x_title,
+            yaxis_title=axes.y_title,
+            xaxis_type=axis_type,
+            yaxis_type=axis_type,
             template='plotly_white',
         )
         if resolve_show(show):
@@ -318,20 +338,10 @@ def plot_fit(
                 col=1,
             )
         fig.add_hline(y=0, line_dash='dash', line_color='gray', row=2, col=1)
-        fig.update_xaxes(
-            title_text='Q (Å⁻¹)',
-            type='log' if log_scale else 'linear',
-            row=2,
-            col=1,
-        )
-        fig.update_yaxes(
-            title_text='I(Q)',
-            type='log' if log_scale else 'linear',
-            row=1,
-            col=1,
-        )
+        fig.update_xaxes(title_text=axes.x_title, type=axis_type, row=2, col=1)
+        fig.update_yaxes(title_text=axes.y_title, type=axis_type, row=1, col=1)
         fig.update_yaxes(title_text=residual_title, row=2, col=1)
-        fig.update_xaxes(type='log' if log_scale else 'linear', row=1, col=1)
+        fig.update_xaxes(type=axis_type, row=1, col=1)
     else:
         fig.add_trace(data_trace)
         if excluded_trace is not None:
@@ -339,16 +349,10 @@ def plot_fit(
         fig.add_trace(fit_trace)
         for trace in component_traces:
             fig.add_trace(trace)
-        fig.update_xaxes(
-            title_text='Q (Å⁻¹)',
-            type='log' if log_scale else 'linear',
-        )
-        fig.update_yaxes(
-            title_text='I(Q)',
-            type='log' if log_scale else 'linear',
-        )
+        fig.update_xaxes(title_text=axes.x_title, type=axis_type)
+        fig.update_yaxes(title_text=axes.y_title, type=axis_type)
 
-    title_prefix = PREVIEW_TITLE_PREFIX if fit_result.is_preview else 'SANS Fit'
+    title_prefix = PREVIEW_TITLE_PREFIX if fit_result.is_preview else f'{axes.measurement} Fit'
     fig.update_layout(
         title=(
             f'{title_prefix}: {model_name} '
@@ -369,8 +373,10 @@ def plot_model_comparison(
     curves: dict[str, np.ndarray],
     data=None,
     model_name: str | None = None,
-    log_scale: bool = True,
+    log_scale: bool | None = None,
     show: bool | None = None,
+    *,
+    axes: AxisText | None = None,
 ) -> go.Figure:
     """Overlay several theory curves, optionally over the measured data.
 
@@ -381,9 +387,12 @@ def plot_model_comparison(
             evaluated on their own Q grid, this is a second grid on the same
             axis — the usual "measured points, smooth theory" picture.
         model_name: Model name for the title.
-        log_scale: Use log axes.
+        log_scale: Use log axes; None follows *axes*.
         show: Same display convention as plot_fit.
+        axes: What *x* and the curves are; by default that of *data*.
     """
+    axes = axes or axis_text(data)
+    axis_type = 'log' if resolve_log_scale(log_scale, axes) else 'linear'
     x = np.asarray(x)
     fig = go.Figure()
 
@@ -421,10 +430,10 @@ def plot_model_comparison(
 
     fig.update_layout(
         title=f'Model comparison: {model_name}',
-        xaxis_title='Q (Å⁻¹)',
-        yaxis_title='I(Q)',
-        xaxis_type='log' if log_scale else 'linear',
-        yaxis_type='log' if log_scale else 'linear',
+        xaxis_title=axes.x_title,
+        yaxis_title=axes.y_title,
+        xaxis_type=axis_type,
+        yaxis_type=axis_type,
         template='plotly_white',
         height=600,
         width=900,
@@ -637,7 +646,7 @@ def plot_posterior_predictive(
     style: str = 'band',
     n_draws: int = DEFAULT_POSTERIOR_PREDICTIVE_DRAWS,
     fit_index: Any = None,
-    log_scale: bool = True,
+    log_scale: bool | None = None,
     show: bool | None = None,
 ) -> go.Figure:
     """Posterior predictive check: credible band and/or draws over the data.
@@ -652,11 +661,13 @@ def plot_posterior_predictive(
         n_draws: Number of posterior samples to evaluate. The chain is
             subsampled transparently; evaluation cost scales linearly.
         fit_index: Optional boolean mask of fitted points (None = all points).
-        log_scale: Use log axes.
+        log_scale: Use log axes; None follows the data.
         show: Same display convention as plot_fit.
     """
     if data is None:
         raise ValueError('No data to plot. Use load_data() first.')
+    axes = axis_text(data)
+    axis_type = 'log' if resolve_log_scale(log_scale, axes) else 'linear'
     if style not in ('band', 'draws', 'band+draws'):
         raise ValueError(f"style must be 'band', 'draws', or 'band+draws' (got '{style}').")
 
@@ -747,10 +758,10 @@ def plot_posterior_predictive(
 
     fig.update_layout(
         title='Posterior predictive check',
-        xaxis_title='Q (Å⁻¹)',
-        yaxis_title='I(Q)',
-        xaxis_type='log' if log_scale else 'linear',
-        yaxis_type='log' if log_scale else 'linear',
+        xaxis_title=axes.x_title,
+        yaxis_title=axes.y_title,
+        xaxis_type=axis_type,
+        yaxis_type=axis_type,
         template='plotly_white',
         height=600,
         width=900,
@@ -1125,6 +1136,303 @@ def plot_dmax_scan(scan, quantity: str = 'rg', show: bool | None = None) -> go.F
             width=800,
         )
 
+    if resolve_show(show):
+        fig.show()
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Model-free analysis plots
+#
+# Duck-typed on the iquana.modelfree result objects, which import this module
+# lazily; nothing here imports iquana.modelfree.
+# ---------------------------------------------------------------------------
+
+MODELFREE_CONTEXT_FACTOR = 2.0  # dimmed context points from qmin/2 to 2·qmax
+MODELFREE_CURVE_POINTS = 200
+MODELFREE_WINDOW_FILL_COLOR = 'rgba(99, 110, 250, 0.08)'
+EXTRAPOLATION_FILL_COLOR = 'rgba(239, 85, 59, 0.25)'
+GUINIER_LAW_PEAK = (float(np.sqrt(3.0)), float(3.0 / np.e))
+
+
+def plot_modelfree_fit(data, result, show: bool | None = None) -> go.Figure:
+    """Plot a Guinier, power-law or Porod fit in its own coordinates, with residuals.
+
+    The points in the fit window are drawn with the fit; the dataset's other
+    points between qmin/2 and 2·qmax are drawn dimmed for context.
+
+    Args:
+        data: The dataset the analysis was run on.
+        result: A GuinierResult, PowerLawResult or PorodResult (duck-typed:
+            needs q, intensity, sigma, fit, accepted, qmin, qmax, parameters,
+            evaluate, _display, title, x_label, y_label, log_axes).
+        show: Same display convention as plot_results().
+    """
+    accepted = np.asarray(result.accepted, dtype=bool)
+    q_all = np.asarray(data.x, dtype=float)
+    if accepted.size != q_all.size:
+        raise ValueError(
+            f'Result accepted-mask length ({accepted.size}) does not match '
+            f'the data length ({q_all.size}).'
+        )
+    x, y, dy = result._display(result.q, result.intensity, result.sigma)
+    _, fit_y, _ = result._display(result.q, result.fit, result.sigma)
+
+    context = (
+        ~accepted
+        & (q_all >= result.qmin / MODELFREE_CONTEXT_FACTOR)
+        & (q_all <= result.qmax * MODELFREE_CONTEXT_FACTOR)
+    )
+    dy_all = np.asarray(data.dy, dtype=float) if has_real_data(getattr(data, 'dy', None)) else None
+    cx, cy, cdy = result._display(
+        q_all[context],
+        np.asarray(data.y, dtype=float)[context],
+        np.zeros(int(context.sum())) if dy_all is None else dy_all[context],
+    )
+
+    q_line = np.geomspace(result.qmin, result.qmax, MODELFREE_CURVE_POINTS)
+    line_x, line_y, _ = result._display(q_line, result.evaluate(q_line), np.zeros_like(q_line))
+
+    fig = make_subplots(
+        rows=2, cols=1, row_heights=[0.75, 0.25], shared_xaxes=True, vertical_spacing=0.05
+    )
+    if context.any():
+        fig.add_trace(
+            go.Scatter(
+                x=cx,
+                y=cy,
+                error_y=error_bars(cdy),
+                mode='markers',
+                name='Outside the window',
+                opacity=0.4,
+                marker={'size': 6, 'color': 'lightgray'},
+            ),
+            row=1,
+            col=1,
+        )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=y,
+            error_y=error_bars(dy),
+            mode='markers',
+            name='Data in the window',
+            opacity=0.7,
+            marker={'size': 6},
+        ),
+        row=1,
+        col=1,
+    )
+    fig.add_trace(
+        go.Scatter(x=line_x, y=line_y, mode='lines', name='Fit', line={'color': 'red', 'width': 2}),
+        row=1,
+        col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=(y - fit_y) / dy,
+            mode='markers',
+            name='Residuals',
+            marker={'size': 6},
+            opacity=0.6,
+            showlegend=False,
+        ),
+        row=2,
+        col=1,
+    )
+    fig.add_hline(y=0, line_dash='dash', line_color='gray', row=2, col=1)
+    fig.add_vrect(
+        x0=float(np.min(x)),
+        x1=float(np.max(x)),
+        fillcolor=MODELFREE_WINDOW_FILL_COLOR,
+        line_width=0,
+        row=1,
+        col=1,
+    )
+    qr_limit = getattr(result, 'qr_limit', None)
+    if qr_limit is not None:
+        limit_q = np.array([qr_limit / result.radius])
+        limit_x, _, _ = result._display(limit_q, limit_q, limit_q)
+        fig.add_vline(
+            x=float(limit_x[0]),
+            line_dash='dot',
+            line_color='gray',
+            annotation_text=f'q·R = {qr_limit:g}',
+            row=1,
+            col=1,
+        )
+
+    axis_type = 'log' if result.log_axes else 'linear'
+    fig.update_yaxes(title_text=result.y_label, type=axis_type, row=1, col=1)
+    fig.update_yaxes(title_text='Residuals (σ)', row=2, col=1)
+    fig.update_xaxes(type=axis_type, row=1, col=1)
+    fig.update_xaxes(title_text=result.x_label, type=axis_type, row=2, col=1)
+    estimates = ', '.join(
+        f'{name} = {info["formatted"]}'
+        for name, info in result.parameters.items()
+        if not info['fixed']
+    )
+    fig.update_layout(
+        title=f'{result.title}: {estimates}', template='plotly_white', height=600, width=800
+    )
+    if resolve_show(show):
+        fig.show()
+    return fig
+
+
+def plot_kratky(curve, show: bool | None = None) -> go.Figure:
+    """Plot a Kratky curve; the dimensionless form carries the Guinier-law peak marks.
+
+    Args:
+        curve: A KratkyCurve (duck-typed: needs x, y, dy, dimensionless,
+            peak_position, peak_height).
+        show: Same display convention as plot_results().
+    """
+    fig = go.Figure(
+        go.Scatter(
+            x=curve.x,
+            y=curve.y,
+            error_y=error_bars(curve.dy),
+            mode='markers',
+            name='Data',
+            marker={'size': 6},
+            opacity=0.7,
+        )
+    )
+    if curve.dimensionless:
+        position, height = GUINIER_LAW_PEAK
+        fig.add_vline(x=position, line_dash='dot', line_color='gray')
+        fig.add_hline(
+            y=height,
+            line_dash='dot',
+            line_color='gray',
+            annotation_text='Guinier-law peak (√3, 3/e)',
+        )
+        x_title, y_title = 'Q·Rg', '(Q·Rg)²·I(Q)/I(0)'
+    else:
+        x_title, y_title = 'Q (Å⁻¹)', 'Q²·I(Q)'
+    if curve.peak_position is not None:
+        fig.add_trace(
+            go.Scatter(
+                x=[curve.peak_position],
+                y=[curve.peak_height],
+                mode='markers',
+                name='Peak',
+                marker={'size': 12, 'symbol': 'x', 'color': 'red'},
+            )
+        )
+    fig.update_layout(
+        title='Kratky plot' + (' (dimensionless)' if curve.dimensionless else ''),
+        xaxis_title=x_title,
+        yaxis_title=y_title,
+        template='plotly_white',
+        height=500,
+        width=800,
+    )
+    if resolve_show(show):
+        fig.show()
+    return fig
+
+
+def plot_invariant(result, show: bool | None = None) -> go.Figure:
+    """Plot the invariant integrand q²·(I − B) with the extrapolated areas shaded.
+
+    Args:
+        result: An InvariantResult (duck-typed: needs q, intensity, sigma,
+            background, low_q_curve, high_q_curve, qstar, qstar_err).
+        show: Same display convention as plot_results().
+    """
+    q = np.asarray(result.q)
+    fig = go.Figure(
+        go.Scatter(
+            x=q,
+            y=q**2 * (np.asarray(result.intensity) - result.background),
+            error_y=error_bars(q**2 * np.asarray(result.sigma)),
+            mode='markers',
+            name='Measured',
+            marker={'size': 6},
+            opacity=0.7,
+        )
+    )
+    extrapolations = (
+        ('Low-Q extrapolation', result.low_q_curve),
+        ('High-Q extrapolation', result.high_q_curve),
+    )
+    for name, curve in extrapolations:
+        if curve is not None:
+            fig.add_trace(
+                go.Scatter(
+                    x=curve[0],
+                    y=curve[1],
+                    mode='lines',
+                    fill='tozeroy',
+                    name=name,
+                    fillcolor=EXTRAPOLATION_FILL_COLOR,
+                    line={'color': 'rgb(239, 85, 59)'},
+                )
+            )
+    fig.update_layout(
+        title=f'Invariant Q* = {result.qstar:.4g} ± {result.qstar_err:.2g}',
+        xaxis_title='Q (Å⁻¹)',
+        yaxis_title='Q²·(I(Q) − B)',
+        template='plotly_white',
+        height=500,
+        width=800,
+    )
+    if resolve_show(show):
+        fig.show()
+    return fig
+
+
+def plot_contrast_match(match, show: bool | None = None) -> go.Figure:
+    """Plot the solvent SLD against D₂O percent with the material line and crossing.
+
+    Args:
+        match: A MatchPoint (duck-typed: needs sld, d2o_fraction, basis,
+            solvent_range, contrast_at).
+        show: Same display convention as plot_results().
+    """
+    percent = np.linspace(0.0, 100.0, 101)
+    solvent = match.contrast_at(percent / 100.0).sld_b
+    fig = go.Figure(go.Scatter(x=percent, y=solvent, mode='lines', name='H₂O/D₂O solvent'))
+    fig.add_hline(
+        y=match.sld,
+        line_dash='dash',
+        line_color='gray',
+        annotation_text=f'material SLD {match.sld:.4g}',
+    )
+    if np.isfinite(match.d2o_fraction):
+        fig.add_trace(
+            go.Scatter(
+                x=[100.0 * match.d2o_fraction],
+                y=[match.sld],
+                mode='markers',
+                name='Match point',
+                marker={'size': 12, 'symbol': 'x', 'color': 'red'},
+            )
+        )
+        title = f'Contrast match: {100.0 * match.d2o_fraction:.4g}% D₂O ({match.basis})'
+    else:
+        lo, hi = match.solvent_range
+        fig.add_annotation(
+            x=50,
+            y=match.sld,
+            text=f'material SLD {match.sld:.4g} is outside the solvent range '
+            f'{lo:.4g} to {hi:.4g} — not reachable with H₂O/D₂O',
+            showarrow=False,
+            yshift=20,
+        )
+        title = 'Contrast match: not reachable with H₂O/D₂O'
+    basis_label = 'vol%' if match.basis == 'volume' else 'wt%'
+    fig.update_layout(
+        title=title,
+        xaxis_title=f'D₂O fraction ({basis_label})',
+        yaxis_title='SLD (10⁻⁶ Å⁻²)',
+        template='plotly_white',
+        height=500,
+        width=800,
+    )
     if resolve_show(show):
         fig.show()
     return fig
