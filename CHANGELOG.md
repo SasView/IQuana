@@ -2,6 +2,31 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Fit-quality checks** (roadmap item 4.6). `get_fit_report()` now checks
+  the fit and lists what it finds under *Checks*, in every rendering and in
+  `to_dict()['checks']`; `report.checks` gives `(code, message)` pairs:
+  - `correlated`: fitted parameters with |ρ| ≥ 0.95, with advice. These pairs
+    used to be listed under the correlation matrix and are now listed here.
+  - `undetermined`: a fitted parameter whose uncertainty is at least its own
+    magnitude, or infinite (`report.undetermined()`). Parameters on a bound
+    are left to the bound warning.
+  - `residual_structure`: a runs test on the signs of the residuals in Q
+    order (`report.residual_runs`, `iquana.report.residual_runs()`) finds
+    far fewer sign changes than random scatter gives (z ≤ −3), the mark of a
+    model that misses a feature of the data. 1D and SESANS data, 20 points or
+    more.
+  The checks are advice: no fit is refused and no Python warning is raised.
+
+### Changed
+
+- The installation guide and the README lead with `pip install iquana`, list
+  the optional extras, say where the notebooks are, and say how to force the
+  CPU (`SAS_OPENCL=none`). Installing from a clone is now under development.
+
 ## [0.7.0] - 2026-12-01
 
 ### Added

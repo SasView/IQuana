@@ -42,46 +42,42 @@ A flexible, model-agnostic Python template for fitting Small-Angle Neutron Scatt
 - **Bayesian Analysis**: Posterior sampling with BUMPS DREAM (MCMC) plus corner, marginal, predictive-band, correlation, and trace plots
 - **Model-Free First Look**: Guinier (Rg, I(0), rod and sheet cross-sections) with an automatic window and q·Rg check, Porod constant and background, Kratky plots, power-law slopes and the scattering invariant with volume fraction and specific surface, via `modelfree` — each with a report like a model fit's, and numbers ready for `set_param()`
 - **P(r) Inversion**: Model-free pair distance distribution analysis (indirect Fourier transform) via `pr_inversion` — D_max exploration, automatic regularization/term selection, and Rg/I(0)/positivity diagnostics
-- **Fit-Quality Reporting**: Reduced χ² alongside raw χ², point and parameter counts, covariance/correlation matrices, a convergence verdict and a warning when a fitted parameter rests on a bound — all via `fitter.get_fit_report()`, which renders as a table in a notebook, as text, or as Markdown
+- **Fit-Quality Reporting**: Reduced χ² alongside raw χ², point and parameter counts, covariance/correlation matrices, a convergence verdict, a warning when a fitted parameter rests on a bound, and checks that flag strongly correlated parameters, parameters the data do not determine and structure in the residuals — all via `fitter.get_fit_report()`, which renders as a table in a notebook, as text, or as Markdown
 - **Result Export**: Save fitted parameters and curves to CSV files
 - **Scattering from a Structure**: Compute I(q) of atoms (PDB, GRO), pixels (SLD) or mesh cells (VTK) with the exact Debye formula, view the points in 3D, and hand the curve to a fit with `set_data(profile)` — `GenericScatteringCalculator`, from the [SincCity](https://sasview.github.io/SincCity/) package
 - **Save, Reload and Share**: Store the whole analysis (data source, model, parameters, links, resolution, result) as JSON with `save_analysis()` / `IQuana.load_analysis()`, or write a single shareable HTML report with `report()`
 
 ## Installation
 
-### Option 1: Using pip (recommended for users)
+IQuana needs Python 3.10 or later and is on [PyPI](https://pypi.org/project/iquana/):
 
 ```bash
-# Clone the repository
-git clone https://github.com/SasView/IQuana.git
-cd IQuana
+pip install iquana
 
-# Install the package
-pip install -e .
-
-# Or install with development dependencies
-pip install -e ".[dev]"
-
-# The Jupyter stack is optional - only needed to run notebooks/
-pip install -e ".[notebooks]"
+# With the Jupyter stack, to run the notebooks in notebooks/
+pip install "iquana[notebooks]"
 ```
 
-### Option 2: Using Pixi (recommended for development)
+The notebooks and example scripts are in this repository, not in the installed
+package; clone it or download them to run them.
+
+### For development
 
 ```bash
-# Clone the repository
 git clone https://github.com/SasView/IQuana.git
 cd IQuana
 
-# Install dependencies with Pixi
+# pip, editable, with test and docs dependencies
+pip install -e ".[dev,docs]"
+
+# or Pixi, which also provides the test, lint and notebook tasks
 pixi install
-
-# Run tests
 pixi run test
-
-# Run demo notebook
 pixi run run-demo
 ```
+
+See the [installation guide](docs/installation.md) for the optional extras and
+for running on the CPU when a GPU is too weak.
 
 ## Quick Start
 

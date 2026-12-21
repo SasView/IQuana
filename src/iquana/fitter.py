@@ -79,7 +79,7 @@ from .modeling.parameters import ParameterManager
 from .modeling.structure_factor import validate_radius_effective_mode
 from .persistence import build_fit_context, read_analysis, write_analysis
 from .plotting import DEFAULT_POSTERIOR_PREDICTIVE_DRAWS, format_reduced_chisq, plot_fit
-from .report import FitReport
+from .report import FitReport, residual_runs
 from .reporting import Report, format_for, warn_if_no_image
 from .reporting import render as render_report
 from .results import (
@@ -1863,8 +1863,11 @@ class IQuana:
         Return a :class:`~iquana.report.FitReport` for the last fit.
 
         The report carries the goodness-of-fit statistics, the parameter table, the
-        covariance and correlation matrices, the convergence verdict and any
-        parameter resting on a bound. It renders itself as a table in a notebook
+        covariance and correlation matrices, the convergence verdict, any
+        parameter resting on a bound, and fit-quality checks
+        (``report.checks``): strongly correlated parameters, parameters the data
+        do not determine, and structure in the residuals (a runs test on their
+        signs in Q order, for 1D and SESANS data). It renders itself as a table in a notebook
         (``_repr_html_``), as plain text (``print(report)``) and as Markdown
         (``report.to_markdown()``), and serializes through ``report.to_dict()``.
 
@@ -1886,7 +1889,32 @@ class IQuana:
             report = dataclasses.replace(
                 report, resolution=f'SESANS transform, {describe_transform(self.data)}'
             )
+        runs = self._residual_runs()
+        if runs is not None:
+            report = dataclasses.replace(report, residual_runs=runs)
         return report
+
+    def _residual_runs(self) -> dict[str, float] | None:
+        """The runs test of the last fit's residuals, taken in order of Q.
+
+        The engines store residuals in data order over the fitted points, and a
+        file need not be sorted by Q, so they are sorted here. Not run on 2D
+        data, where neighbouring pixels in storage order are not neighbours in
+        |Q|, nor when the residuals no longer match the loaded data.
+        """
+        residuals = self._fit_contract.artifacts.residuals
+        if residuals is None or self.data is None or self.is_2d:
+            return None
+        x = np.asarray(self.data.x, dtype=float)
+        try:
+            index = resolve_fit_index(self._fit_contract.artifacts.fit_index, x.size)
+        except ValueError:
+            return None
+        residuals = np.asarray(residuals, dtype=float).ravel()
+        q = x[index]
+        if q.size != residuals.size:
+            return None
+        return residual_runs(residuals[np.argsort(q, kind='stable')])
 
     def _compute_component_curves(
         self, canonical_values: dict[str, float] | None = None
