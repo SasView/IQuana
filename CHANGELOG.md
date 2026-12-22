@@ -6,6 +6,28 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- **Joint fits of 2D and polarised data** (issue #35). `MultiFitter` accepts
+  2D datasets, so the spin channels of one sample (`++`, `--`, `+-`, `-+`, or
+  SANSPOL `+` and `-`) are fitted together with shared nuclear and magnetic
+  parameters. See "2D and polarised data" in the Simultaneous Fitting guide.
+  - The dataset handle has the pixel masks (`mask_ring()`, `mask_box()`,
+    `mask_invalid()`, `set_mask()`, `reset_mask()`, `get_mask()`), magnetism
+    (`enable_magnetism(beam=...)`, `supports_magnetism()`,
+    `get_magnetic_parameters()`, `is_magnetism_enabled()`) and `is_2d`.
+    Magnetic parameters can be shared, linked and constrained like any other.
+  - Before a fit, each 2D dataset gets the single fitter's checks at the
+    values and ranges of the joint fit: a spin-flip channel whose
+    magnetisation another dataset lets reach zero is refused, as is the beta
+    approximation in 2D.
+  - Plots draw a row of data, model and residual maps per 2D dataset;
+    `save_results()` writes `Qx, Qy` columns for it; `describe()` names each
+    dataset's beam preset. 1D and 2D datasets can be fitted together.
+- **`MultiFitter.save_analysis()` and `MultiFitter.load_analysis()`**: the
+  whole joint analysis as JSON (one analysis document per dataset, the
+  weights, the shares, links and constraints), with the fit result while it
+  still describes the analysis. In-memory 2D datasets are not stored and are
+  passed back with `data={'name': ...}`.
+
 - **Fit-quality checks** (roadmap item 4.6). `get_fit_report()` now checks
   the fit and lists what it finds under *Checks*, in every rendering and in
   `to_dict()['checks']`; `report.checks` gives `(code, message)` pairs:
@@ -23,6 +45,10 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- `MultiFitter.add()` and `add_fitter()` no longer raise `TypeError` for 2D
+  data.
+- `add_fitter()` keeps the source fitter's full Q range and its open Q-range
+  ends, so `reset_q_range()` on the new dataset restores the data's own range.
 - The installation guide and the README lead with `pip install iquana`, list
   the optional extras, say where the notebooks are, and say how to force the
   CPU (`SAS_OPENCL=none`). Installing from a clone is now under development.

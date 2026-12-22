@@ -38,11 +38,19 @@ passed in cannot change a configured fit, and there is no child fitter to call
 inconsistent — sharing parameters whose bounds do not overlap, constraining a
 value outside its limits, changing a model out from under a constraint — is
 rejected and rolls back, so the fitter is never in a state that cannot be fitted.
+
+A dataset can be 1D or 2D. Two spin channels of one polarised sample are two
+datasets, each with its own pixel mask and beam preset set through its handle,
+and their nuclear and magnetic parameters are shared like any others. The whole
+analysis saves to JSON with :meth:`MultiFitter.save_analysis` and reloads with
+:meth:`MultiFitter.load_analysis`.
 """
 
 import copy
 import csv
+import dataclasses
 import io
+import json
 import keyword
 import math
 import os
@@ -54,11 +62,12 @@ from typing import Any, Literal
 import numpy as np
 from plotly.graph_objects import Figure
 
-from . import multi_plotting
+from . import __version__, multi_plotting
 from .console import OK, logger
-from .data.loader import get_fit_index, has_real_data
+from .data.loader import has_real_data
 from .data.provenance import fingerprint_arrays
 from .data.resolution import ResolutionSetting
+from .data.view import intensity, n_points, q_magnitude, uncertainty
 from .fileio import atomic_write
 from .fitter import IQuana
 from .fitting.base import at_bound, reduced_chisq
@@ -84,7 +93,25 @@ from .multi_results import (
     MultiParameter,
     format_estimate,
 )
-from .persistence import config_digest
+from .persistence import (
+    CHISQ_TOLERANCE,
+    MULTI_FORMAT,
+    MULTI_VERSION,
+    AnalysisFileError,
+    _as_file_error,
+    _float_or_nan,
+    _rebuild_residuals,
+    _require,
+    build_analysis_dict,
+    check_analysis_document,
+    check_schema,
+    config_digest,
+    decode_numbers,
+    encode_numbers,
+    fitter_from_document,
+    read_json,
+)
+from .plotting2d import build_grid
 
 __all__ = ['MultiFitter', 'DatasetHandle']
 
@@ -127,12 +154,14 @@ class _Entry:
             self.fitter.get_q_range(),
             self.fitter.get_resolution(),
             self.weight,
+            copy.deepcopy(self.fitter._selection),
         )
 
     def restore(self, state: tuple[Any, ...]) -> None:
-        kernel, manager, q_range, resolution, weight = state
+        kernel, manager, q_range, resolution, weight, selection = state
         self.fitter.kernel = kernel
         self.fitter._param_manager = manager
+        self.fitter._selection = selection
         if q_range is not None and self.fitter.data is not None:
             self.fitter.data.qmin, self.fitter.data.qmax = q_range
         self.fitter._resolution = ResolutionSetting(**resolution)
@@ -185,6 +214,11 @@ class DatasetHandle:
     def data(self) -> Any:
         """A copy of the dataset, so edits cannot reach the configured fit."""
         return copy.deepcopy(self._fitter.data)
+
+    @property
+    def is_2d(self) -> bool:
+        """True when this dataset is 2D detector data."""
+        return self._fitter.is_2d
 
     @property
     def params(self) -> dict[str, dict[str, Any]]:
@@ -299,6 +333,87 @@ class DatasetHandle:
         """Choose how instrument resolution is applied to this dataset."""
         self._parent._mutate(self._name, lambda: self._fitter.set_resolution(mode, **kwargs))
 
+    # -- pixel masks (2D data) ----------------------------------------------
+
+    def mask_ring(self, qmin: float = 0.0, qmax: float = np.inf) -> None:
+        """Exclude the pixels with ``qmin <= |Q| <= qmax`` (see :meth:`IQuana.mask_ring`)."""
+        self._parent._mutate(self._name, lambda: self._fitter.mask_ring(qmin, qmax))
+
+    def mask_box(
+        self, qx: tuple[float, float] | None = None, qy: tuple[float, float] | None = None
+    ) -> None:
+        """Exclude the pixels inside a box (see :meth:`IQuana.mask_box`)."""
+        self._parent._mutate(self._name, lambda: self._fitter.mask_box(qx, qy))
+
+    def mask_invalid(self) -> None:
+        """Exclude the pixels whose dI is zero or not finite (see :meth:`IQuana.mask_invalid`)."""
+        self._parent._mutate(self._name, self._fitter.mask_invalid)
+
+    def set_mask(self, mask: Any) -> None:
+        """Replace every user exclusion with *mask* (see :meth:`IQuana.set_mask`)."""
+        self._parent._mutate(self._name, lambda: self._fitter.set_mask(mask))
+
+    def reset_mask(self) -> None:
+        """Remove every user exclusion; the file's own mask still applies."""
+        self._parent._mutate(self._name, self._fitter.reset_mask)
+
+    def get_mask(self) -> dict[str, Any]:
+        """Pixel counts and the exclusion array (see :meth:`IQuana.get_mask`)."""
+        return self._fitter.get_mask()
+
+    # -- magnetism (2D data) ------------------------------------------------
+
+    def enable_magnetism(
+        self,
+        enabled: bool = True,
+        beam: str | None = None,
+        efficiency_in: float = 1.0,
+        efficiency_out: float = 1.0,
+    ) -> None:
+        """Add sasmodels' magnetic parameters to this dataset's model, or remove them.
+
+        See :meth:`IQuana.enable_magnetism`. Two spin channels of one sample are
+        two datasets, each enabled with its own *beam*, whose physics is then
+        shared with :meth:`MultiFitter.share`.
+
+        A *beam* preset writes ``up_frac_i`` and ``up_frac_f`` into this
+        dataset's own table, which means nothing while a share, link or
+        constraint defines them, so that case is refused.
+
+        Raises:
+            ValueError: As :meth:`IQuana.enable_magnetism`, or if *beam* is
+                given while ``up_frac_i`` or ``up_frac_f`` of this dataset is
+                part of a relationship.
+            ConstraintError: If magnetism is disabled while a relationship
+                still names one of this dataset's magnetic parameters. Nothing
+                changes.
+        """
+        if beam is not None:
+            declared = self._parent._declared_references()
+            for name in ('up_frac_i', 'up_frac_f'):
+                if ParameterRef(self._name, name) in declared:
+                    raise ValueError(
+                        f'{self._name}.{name} is part of a relationship, so a beam preset '
+                        'cannot set it. Remove the relationship first, or set the value '
+                        'with set_param().'
+                    )
+        self._parent._mutate(
+            self._name,
+            lambda: self._fitter.enable_magnetism(enabled, beam, efficiency_in, efficiency_out),
+        )
+
+    def supports_magnetism(self) -> bool:
+        """True when this dataset's model has sasmodels' magnetic parameters."""
+        return self._fitter.supports_magnetism()
+
+    def get_magnetic_parameters(self) -> list[str]:
+        """Names of the model's magnetic parameters, whether or not they are exposed."""
+        return self._fitter.get_magnetic_parameters()
+
+    def is_magnetism_enabled(self) -> bool:
+        """True while the magnetic parameters are part of this dataset's model."""
+        return self._fitter.is_magnetism_enabled()
+
     # -- inspection ---------------------------------------------------------
 
     def get_params(self) -> None:
@@ -384,7 +499,9 @@ class MultiFitter:
     :meth:`constrain`, :meth:`set_dataset_weight`), inspection
     (:meth:`describe`, :meth:`get_constraints`, :meth:`get_sharing`,
     :meth:`calculate`, :meth:`plot_model`) and results (:meth:`fit`,
-    :meth:`get_fit_report`, :meth:`plot_results`, :meth:`save_results`).
+    :meth:`get_fit_report`, :meth:`plot_results`, :meth:`save_results`) and
+    persistence (:meth:`save_analysis`, :meth:`load_analysis`). Datasets may be
+    1D or 2D, and both kinds can be fitted together.
 
     Only the bumps engine is supported. The parameter graph is kept free of
     bumps so the scipy backend and joint DREAM sampling can be added without
@@ -419,8 +536,11 @@ class MultiFitter:
             name: Identifier for this dataset. Must match ``[A-Za-z][A-Za-z0-9_]*``
                 and not be a Python keyword, because it appears unquoted on the
                 left of the dot in every reference to one of its parameters.
-            data: A file path, an in-memory ``Data1D``, or a computed
-                :class:`~iquana.structure.ScatteringProfile`. The dataset is
+            data: A file path, an in-memory ``Data1D`` or ``Data2D``, or a
+                computed :class:`~iquana.structure.ScatteringProfile`. A 2D
+                object whose mask needs an explicit convention goes through
+                ``IQuana.set_data(data, mask_convention=...)`` and
+                :meth:`add_fitter`. SESANS data is refused. The dataset is
                 copied, so later edits to the object passed here do not reach
                 the fit. A joint fit weights by dI, so give a computed curve
                 uncertainties with ``profile.to_data1d(dI=...)``.
@@ -459,7 +579,7 @@ class MultiFitter:
         logger.info(
             f"{OK} Added dataset '{name}'"
             + (f" with model '{model}'" if model else '')
-            + f' ({len(fitter.data.x)} points, weight {weight:g})'
+            + f' ({n_points(fitter.data)} points, weight {weight:g})'
         )
         return entry.handle
 
@@ -467,7 +587,9 @@ class MultiFitter:
         """Add a dataset from an already configured :class:`~iquana.IQuana`.
 
         The data, model, parameters, polydispersity, links, structure factor, Q
-        range and resolution are copied into a new owned entry. The source
+        range (with its open ends and the data's full range), resolution and,
+        for 2D data, the pixel mask, its convention and the magnetism setup are
+        copied into a new owned entry. The source
         fitter's fit result and engine handles are deliberately not: they belong
         to a different fit of a different problem.
 
@@ -505,10 +627,21 @@ class MultiFitter:
             )
 
         owned = IQuana()
-        owned.set_data(copy.deepcopy(fitter.data))
+        if fitter.is_2d:
+            # The source's mask convention, not a re-guessed one, and its user
+            # mask, which set_data() alone would not carry over.
+            owned.set_data(copy.deepcopy(fitter.data), mask_convention=fitter._selection.convention)
+            owned._selection = copy.deepcopy(fitter._selection)
+        else:
+            owned.set_data(copy.deepcopy(fitter.data))
         q_range = fitter.get_q_range()
         if q_range is not None:
             owned.data.qmin, owned.data.qmax = q_range
+        # The copied data carries the cut in qmin/qmax, so set_data() took it as
+        # the full range; without these reset_q_range() would do nothing and an
+        # open end would be saved as a number.
+        owned._full_q_range = fitter._full_q_range
+        owned._q_range_request = fitter._q_range_request
         owned._resolution = ResolutionSetting(**fitter.get_resolution())
         # The kernel is shared with the source fitter, deliberately. A sasmodels
         # KernelModel is a compiled model definition, not evaluation state:
@@ -974,14 +1107,16 @@ class MultiFitter:
 
         for entry in self._entries.values():
             q_range = entry.fitter.get_q_range()
-            selected = (
-                int(get_fit_index(entry.fitter.data).sum()) if entry.fitter.data is not None else 0
-            )
+            selected = int(entry.fitter._fit_index().sum()) if entry.fitter.data is not None else 0
+            magnetism = ''
+            if entry.fitter.is_magnetism_enabled():
+                beam = entry.fitter._param_manager.magnetic_beam() or 'default polarisation'
+                magnetism = f'  magnetism: {beam}'
             print(
                 f'  {entry.name:<14} {entry.fitter.model_name or "(no model)":<24} '
                 f'{selected:>5} pts  weight {entry.weight:<6g} '
                 f'Q [{q_range[0]:.4g}, {q_range[1]:.4g}]  '
-                f'{entry.fitter._resolution.describe()}'
+                f'{entry.fitter._resolution.describe()}{magnetism}'
             )
 
         rows = [row for row in self.get_parameter_table() if row['status'] != 'fixed']
@@ -1028,14 +1163,25 @@ class MultiFitter:
 
         Args:
             q: Optional per-dataset Q grids, ``{'h2o': array, ...}``. Datasets
-                left out use their own data grid and resolution.
+                left out use their own data grid and resolution. A grid is 1D,
+                so naming a 2D dataset here is refused.
             dq: Optional per-dataset relative resolution widths for those grids.
 
         Returns:
-            Dataset name -> intensities. On a data grid the array is full length,
-            with NaN where a point is excluded from the fit.
+            Dataset name -> intensities. On a data grid the array is full length
+            (one value per pixel for 2D data), with NaN where a point is
+            excluded from the fit.
+
+        Raises:
+            ValueError: If *q* names a 2D dataset.
         """
         self._require_ready()
+        for name in q or {}:
+            if name in self._entries and self._entries[name].fitter.is_2d:
+                raise ValueError(
+                    f"Dataset '{name}' is 2D: a custom Q grid is 1D. Leave it out of q= to "
+                    'evaluate it on its own pixels.'
+                )
         graph = self._compiled()
         resolved = graph.resolve()
 
@@ -1064,7 +1210,8 @@ class MultiFitter:
         """Plot every dataset with its model at the current parameters, without fitting.
 
         One data-and-model panel per dataset, each with its own axes because the
-        Q ranges need not match. Constraints are resolved first, so this shows
+        Q ranges need not match; a 2D dataset gets a row of data, model and
+        residual maps instead. Constraints are resolved first, so this shows
         the model the fit will start from. Unlike :meth:`plot_results`, this
         reads the datasets as they are now — that is the point of a preview.
 
@@ -1121,6 +1268,8 @@ class MultiFitter:
         selection and the model curves it was built with — so the figure shows
         one coherent fit even if a dataset has since been reconfigured or
         removed. Use :meth:`plot_model` to see the datasets as they are now.
+        A 2D dataset is drawn as a row of data, model and residual maps, with
+        colour scales of its own.
 
         Args:
             objective_residuals: Show ``sqrt(weight)·residual`` — what the
@@ -1145,6 +1294,7 @@ class MultiFitter:
                 residuals=(entry.objective_residuals if objective_residuals else entry.residuals),
                 weight=entry.weight,
                 component_curves=entry.component_curves,
+                grid=entry.grid,
             )
             for entry in result.datasets.values()
         ]
@@ -1238,7 +1388,9 @@ class MultiFitter:
         ``covariance.csv`` (over the free roots, when available), one
         ``<dataset>_curve.csv`` per dataset, and ``manifest.txt`` tying them to
         one fit. Curve files carry Q, I, dI, the fitted intensity, the residual
-        in sigma units and the objective residual, for the fitted points only.
+        in sigma units and the objective residual, for the fitted points only;
+        a 2D dataset's file has ``Qx`` and ``Qy`` columns instead of ``Q``,
+        one row per fitted pixel.
 
         Raises:
             ValueError: If no fit has been run.
@@ -1326,6 +1478,351 @@ class MultiFitter:
                 logger.debug(f'Could not remove the superseded export file {name}.')
 
         logger.info(f'{OK} Results saved to {directory}')
+
+    def save_analysis(self, filename: str, include_result: bool = True) -> None:
+        """Save the whole joint analysis, and the last fit result, as JSON.
+
+        One analysis document per dataset (its data source, model, parameter
+        table, resolution, Q range and pixel mask, exactly as
+        :meth:`IQuana.save_analysis` writes them), the dataset weights, and the
+        shares, links and constraints between the datasets. Reload it with
+        :meth:`load_analysis`, which recompiles the relationships from that.
+
+        A dataset given in memory is embedded when it is 1D; an in-memory 2D
+        dataset is not, and reloading it needs ``data=``.
+
+        **The result is only saved while it still describes the analysis.**
+        After any change since the fit (a parameter, a mask, a weight, a
+        relationship) the setup is written, the result is left out, and the log
+        line says so.
+
+        Args:
+            filename: Output path for the JSON file.
+            include_result: When False, write the setup alone, with no result
+                and no embedded arrays: a template for other data.
+
+        Raises:
+            AnalysisFileError: If there are no datasets, a dataset has no model,
+                or the target directory does not exist. A subclass of
+                ValueError. Nothing is written.
+        """
+        try:
+            self._require_ready()
+        except ValueError as error:
+            raise AnalysisFileError(f'Cannot save: {error}') from error
+        target = os.path.abspath(filename)
+        directory = os.path.dirname(target)
+        if directory and not os.path.isdir(directory):
+            raise AnalysisFileError(f'Directory does not exist: {directory}')
+
+        document = self._document(target, include_result)
+        atomic_write(target, json.dumps(document, indent=2, allow_nan=False, ensure_ascii=False))
+
+        lines = [f'{OK} Joint analysis saved to {filename}']
+        if document['result'] is not None:
+            lines.append('  Fit result included')
+        elif document['result_omitted'] is not None:
+            lines.append(f'  Fit result NOT included: {document["result_omitted"]}')
+        elif include_result:
+            lines.append('  No fit result to include')
+        else:
+            lines.append('  Setup only (include_result=False)')
+        logger.info('\n'.join(lines))
+
+    @classmethod
+    def load_analysis(
+        cls,
+        filename: str,
+        data: Mapping[str, Any] | None = None,
+        allow_custom_models: bool = False,
+    ) -> 'MultiFitter':
+        """Rebuild a joint analysis from a file written by :meth:`save_analysis`.
+
+        Each dataset is found as :meth:`IQuana.load_analysis` finds it: next to
+        the file first, then at its recorded absolute path. The relationships
+        are then installed together and compiled once.
+
+        Args:
+            filename: Path to the JSON file.
+            data: Datasets to use instead of the recorded ones, by name:
+                ``{'plus': path_or_dataset}``. Needed for an in-memory 2D
+                dataset, which the file does not embed.
+            allow_custom_models: Permit model expressions that are not built
+                into sasmodels; see :meth:`IQuana.load_analysis`.
+
+        Returns:
+            A configured ``MultiFitter``. When the saved result still describes
+            the restored analysis and the same data, it is attached too, so
+            the report, plots and export work without refitting.
+
+        Raises:
+            AnalysisFileError: If the file is missing, malformed, of another
+                format or a newer schema, names a dataset in *data* that it
+                does not hold, or a dataset cannot be found.
+        """
+        document = read_json(filename)
+        check_schema(document, MULTI_FORMAT, MULTI_VERSION, (MULTI_VERSION,))
+        _check_multi_document(document)
+
+        supplied = dict(data or {})
+        names = [item['name'] for item in document['datasets']]
+        unknown = sorted(set(supplied) - set(names))
+        if unknown:
+            raise AnalysisFileError(
+                f'data= names {", ".join(map(repr, unknown))}, which the analysis does not '
+                f'hold. Its datasets are: {", ".join(names)}.'
+            )
+
+        fit = cls()
+        for position, item in enumerate(document['datasets']):
+            name = item['name']
+            try:
+                fitter = fitter_from_document(
+                    IQuana,
+                    item['analysis'],
+                    filename,
+                    data=supplied.get(name),
+                    allow_custom_models=allow_custom_models,
+                )
+            except AnalysisFileError as error:
+                message = f"Dataset '{name}': {error}"
+                if 'data=...)' in str(error):
+                    message += f" For a joint analysis pass data={{'{name}': ...}}."
+                raise AnalysisFileError(message) from error
+            with _as_file_error(f'datasets[{position}]'):
+                fit.add_fitter(name, fitter, weight=item['weight'])
+
+        fit._restore_relationships(document)
+        reason = fit._restore_result(document)
+        logger.info(
+            f'{OK} Joint analysis loaded from {filename}'
+            + (f'\n  Fit result not restored: {reason}.' if reason else '')
+        )
+        return fit
+
+    # =====================================================================
+    # Internals: saving and loading
+    # =====================================================================
+
+    def _document(self, target: str, include_result: bool) -> dict[str, Any]:
+        """The joint-analysis document; *target* is where it will be written."""
+        result, omitted = None, None
+        if include_result and self._result is not None:
+            if (self._result.fit_context or {}).get('digest') == self._context()['digest']:
+                result = self._result.to_dict()
+            else:
+                omitted = 'the configuration changed after the fit'
+        return {
+            'schema': {'format': MULTI_FORMAT, 'version': MULTI_VERSION, 'written_by': __version__},
+            'datasets': [
+                {
+                    'name': entry.name,
+                    'weight': entry.weight,
+                    'analysis': build_analysis_dict(
+                        entry.fitter, target, include_result=include_result
+                    ),
+                }
+                for entry in self._entries.values()
+            ],
+            'sharing': [
+                {
+                    'label': group.label,
+                    'members': [member.qualified for member in group.members],
+                    'source': None if group.source is None else group.source.qualified,
+                }
+                for group in self._share_groups
+            ],
+            'links': [
+                {'follower': follower.qualified, 'leader': leader.qualified}
+                for follower, leader in self._directed.items()
+            ],
+            'constraints': [
+                {
+                    'target': ref.qualified,
+                    'kind': spec.kind,
+                    'text': spec.text,
+                    'value': spec.value if spec.kind == 'constant' else None,
+                    'previous': encode_numbers(spec.previous, f'constraints[{position}].previous'),
+                }
+                for position, (ref, spec) in enumerate(self._constraints.items())
+            ],
+            'result': result,
+            'result_omitted': omitted,
+        }
+
+    def _restore_relationships(self, document: dict[str, Any]) -> None:
+        """Install the saved shares, links and constraints in one transaction."""
+        groups: list[ShareGroup] = []
+        with _as_file_error('sharing'):
+            for position, item in enumerate(document.get('sharing', [])):
+                members = tuple(self._reference(member) for member in item['members'])
+                _require(len(members) >= 2, f'sharing[{position}].members', 'needs two or more')
+                source = None if item['source'] is None else self._reference(item['source'])
+                groups.append(ShareGroup(members=members, source=source, label=item['label']))
+        with _as_file_error('links'):
+            directed = {
+                self._reference(item['follower']): self._reference(item['leader'])
+                for item in document.get('links', [])
+            }
+        constraints: dict[ParameterRef, ConstraintSpec] = {}
+        with _as_file_error('constraints'):
+            for position, item in enumerate(document.get('constraints', [])):
+                ref = self._reference(item['target'])
+                previous = decode_numbers(item['previous'])
+                if item['kind'] == 'constant':
+                    # From the stored number, not the text, so no precision is lost.
+                    spec = ConstraintSpec(
+                        target=ref,
+                        kind='constant',
+                        text=item['text'],
+                        value=float(item['value']),
+                        previous=previous,
+                    )
+                else:
+                    spec = self._build_constraint(ref, item['text'])
+                    _require(
+                        spec.kind == item['kind'],
+                        f'constraints[{position}].kind',
+                        f"is {item['kind']!r}, but '{item['text']}' is a {spec.kind} constraint",
+                    )
+                    spec = dataclasses.replace(spec, previous=previous)
+                constraints[ref] = spec
+
+        def install() -> None:
+            self._share_groups.extend(groups)
+            self._directed.update(directed)
+            self._constraints.update(constraints)
+
+        with _as_file_error('relationships'):
+            self._transaction(install)
+
+    def _restore_result(self, document: dict[str, Any]) -> str | None:
+        """Attach the saved result, or return why it was not attached.
+
+        The curves are rebuilt from the restored analysis and checked against
+        the saved point counts and chi-squared, per dataset and in total, so a
+        file whose numbers do not describe its configuration is explained
+        rather than shown.
+        """
+        payload = document.get('result')
+        if payload is None:
+            return document.get('result_omitted')
+        if payload['fit_context']['digest'] != self._context()['digest']:
+            return 'the configuration or the data differs from what the result was saved with'
+
+        resolved = self._compiled().resolve()
+        rebuilt: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        total_chisq, total_points = 0.0, 0
+        for entry in self._entries.values():
+            saved = payload['datasets'][entry.name]
+            evaluation_data = entry.fitter._evaluation_data(warn=False)
+            curve, fit_index = self._evaluate_entry(entry, evaluation_data, resolved)
+            residuals = _rebuild_residuals(evaluation_data, curve, fit_index, 'bumps')
+            count, chisq = int(fit_index.sum()), float(np.sum(residuals**2))
+            if count != saved['n_points']:
+                return (
+                    f"dataset '{entry.name}': the rebuilt fit selects {count} points but the "
+                    f'saved result used {saved["n_points"]}'
+                )
+            if not _close(chisq, saved['chisq']):
+                return (
+                    f"dataset '{entry.name}': the rebuilt chi-squared ({chisq:.6g}) does not "
+                    f'match the saved value ({saved["chisq"]:.6g})'
+                )
+            rebuilt[entry.name] = (curve, fit_index, residuals)
+            total_chisq += chisq
+            total_points += count
+        if not _close(total_chisq, payload.get('chisq')):
+            return (
+                f'the rebuilt chi-squared ({total_chisq:.6g}) does not match the saved total '
+                f'({payload.get("chisq")})'
+            )
+        if total_points != payload.get('n_points'):
+            return (
+                f'the rebuilt fit selects {total_points} points but the saved result used '
+                f'{payload.get("n_points")}'
+            )
+
+        try:
+            result = self._result_from_payload(payload, rebuilt)
+        except AnalysisFileError:
+            raise
+        except (KeyError, TypeError, ValueError) as error:
+            message = error.args[0] if error.args else str(error)
+            raise AnalysisFileError(f'Analysis file: result: {message}') from error
+        self._attach_component_curves(result)
+        self._result = result
+        return None
+
+    def _result_from_payload(
+        self,
+        payload: dict[str, Any],
+        rebuilt: Mapping[str, tuple[np.ndarray, np.ndarray, np.ndarray]],
+    ) -> MultiFitResult:
+        """A result from its saved dictionary and the curves rebuilt for it."""
+        parameters = {
+            name: MultiParameter(
+                **{
+                    **info,
+                    'value': _float_or_nan(info['value']),
+                    'members': tuple(info['members']),
+                }
+            )
+            for name, info in payload['parameters'].items()
+        }
+        cov = payload['cov']
+        labels = list(payload['cov_labels'])
+        matrix = None
+        if cov is not None:
+            matrix = np.asarray(cov, dtype=float)
+            _require(
+                matrix.shape == (len(labels), len(labels)),
+                'result.cov',
+                f'has shape {matrix.shape}, which does not match {len(labels)} label(s)',
+            )
+        datasets = {}
+        for name, entry in self._entries.items():
+            saved = payload['datasets'][name]
+            curve, fit_index, residuals = rebuilt[name]
+            datasets[name] = self._dataset_result(
+                entry,
+                n_points=int(saved['n_points']),
+                chisq=float(saved['chisq']),
+                weight=float(saved['weight']),
+                fitted_curve=curve,
+                fit_index=fit_index,
+                residuals=residuals,
+                parameters={
+                    parameter.name: parameter
+                    for parameter in parameters.values()
+                    if parameter.dataset == name
+                },
+            )
+        return MultiFitResult(
+            engine=str(payload['engine']),
+            method=str(payload['method']),
+            converged=payload['converged'],
+            message=str(payload['message']),
+            n_datasets=int(payload['n_datasets']),
+            n_points=int(payload['n_points']),
+            n_free=int(payload['n_free']),
+            dof=int(payload['dof']),
+            chisq=_float_or_nan(payload['chisq']),
+            reduced_chisq=_float_or_nan(payload['reduced_chisq']),
+            objective=_float_or_nan(payload['objective']),
+            reduced_objective=_float_or_nan(payload['reduced_objective']),
+            weighting={str(key): float(value) for key, value in payload['weighting'].items()},
+            constraints=list(payload['constraints']),
+            sharing=list(payload['sharing']),
+            parameters=parameters,
+            cov=matrix,
+            cov_labels=labels,
+            cov_source=payload['cov_source'],
+            cov_note=str(payload['cov_note']),
+            on_bounds=[(item['parameter'], item['bound']) for item in payload['on_bounds']],
+            datasets=datasets,
+            fit_context=payload['fit_context'],
+        )
 
     # =====================================================================
     # Internals: references and state
@@ -1533,6 +2030,15 @@ class MultiFitter:
             )
             return
         info = fitter.params[ref.name]
+        changes = dict(changes)
+        if ref.name in fitter.get_links():
+            # A local follower takes its target's flag; import_config() resets
+            # it to False, so writing it would make a reloaded analysis differ.
+            changes.pop('vary', None)
+        value = changes.get('value')
+        if ref.name in ('up_frac_i', 'up_frac_f') and value is not None and value != info['value']:
+            # As ParameterManager.set_param does: the beam preset no longer holds.
+            fitter._param_manager._magnetic_beam = 'custom'
         for field in ('value', 'min', 'max', 'vary'):
             if changes.get(field) is not None:
                 info[field] = changes[field]
@@ -1898,13 +2404,13 @@ class MultiFitter:
         fingerprints: dict[str, list[str]] = {}
         for entry in self._entries.values():
             data = entry.fitter.data
-            index = get_fit_index(data)
+            index = entry.fitter._fit_index()
             selected = int(index.sum())
             if selected == 0:
                 raise ValueError(
                     f"Dataset '{entry.name}' has no points inside its Q range and mask."
                 )
-            dy = getattr(data, 'dy', None)
+            dy = uncertainty(data)
             if not has_real_data(dy):
                 raise ValueError(
                     f"Dataset '{entry.name}' has no intensity uncertainties (dI). The "
@@ -1914,10 +2420,15 @@ class MultiFitter:
             values = np.asarray(dy, dtype=float)[index]
             bad = int(np.sum(~np.isfinite(values) | (values <= 0)))
             if bad:
+                exits = (
+                    'mask_invalid(), set_q_range() or a mask'
+                    if entry.fitter.is_2d
+                    else 'set_q_range() or a mask'
+                )
                 raise ValueError(
                     f"Dataset '{entry.name}' has {bad} of {selected} fitted points with a "
-                    'non-positive or non-finite dI. Exclude them with set_q_range() or a '
-                    'mask, or supply valid uncertainties.'
+                    f'non-positive or non-finite dI. Exclude them with {exits}, or supply '
+                    'valid uncertainties.'
                 )
             fingerprints.setdefault(fingerprint_arrays(data), []).append(entry.name)
 
@@ -1940,6 +2451,40 @@ class MultiFitter:
                 stacklevel=3,
             )
         self._check_degeneracies(graph)
+        for entry in self._entries.values():
+            if entry.fitter.is_2d:
+                self._check_2d_entry(entry, graph)
+
+    def _check_2d_entry(self, entry: _Entry, graph: CompiledGraph) -> None:
+        """Run the single fitter's 2D checks on the state the joint fit will use.
+
+        A twin of the entry is given the graph's values, and its vary flags and
+        ranges, so a shared or derived magnetisation is judged by where the
+        joint fit can take it rather than by the entry's own table. A derived
+        class counts as varying: its value moves during the fit, over its range.
+        """
+        twin = entry.fitter._copy_setup()
+        values = graph.class_values()
+        for ref, index in graph.class_of.items():
+            if ref.dataset != entry.name or ref.pd:
+                continue
+            kind = graph.classes[index].kind
+            info = twin.params[ref.name]
+            info['value'] = values[index]
+            info['vary'] = kind in ('free', 'derived')
+            if info['vary']:
+                info['min'], info['max'] = graph.ranges[index]
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            try:
+                twin._check_model_for_data(entry.fitter._evaluation_data(warn=False))
+            except ValueError as error:
+                raise ValueError(f"Dataset '{entry.name}': {error}") from error
+        for record in caught:
+            warnings.warn(
+                f"Dataset '{entry.name}': {record.message}", record.category, stacklevel=4
+            )
 
     def _check_degeneracies(self, graph: CompiledGraph) -> None:
         """Warn about coordinates the data cannot separate.
@@ -2024,39 +2569,19 @@ class MultiFitter:
                 parameters[ref.qualified] = parameter
                 by_dataset[ref.dataset][parameter.name] = parameter
 
-        datasets: dict[str, DatasetResult] = {}
-        for dataset_outcome in outcome.datasets:
-            entry = self._entries[dataset_outcome.name]
-            root = math.sqrt(dataset_outcome.weight)
-            data = entry.fitter.data
-            datasets[entry.name] = DatasetResult(
-                name=entry.name,
-                model=entry.fitter.model_name or '',
+        datasets: dict[str, DatasetResult] = {
+            dataset_outcome.name: self._dataset_result(
+                self._entries[dataset_outcome.name],
                 n_points=dataset_outcome.n_points,
                 chisq=dataset_outcome.chisq,
-                objective_contribution=dataset_outcome.objective_contribution,
                 weight=dataset_outcome.weight,
-                q_range=entry.fitter.get_q_range(),
-                resolution=entry.fitter._resolution.describe(),
-                parameters=by_dataset[entry.name],
-                # Copied, not referenced: this result must keep describing one
-                # coherent fit even after the dataset is reconfigured, replaced
-                # or removed. See DatasetResult.
-                observed_q=np.array(data.x, dtype=float, copy=True),
-                observed_intensity=np.array(data.y, dtype=float, copy=True),
-                observed_uncertainty=(
-                    None if data.dy is None else np.array(data.dy, dtype=float, copy=True)
-                ),
-                observed_dq=(
-                    None
-                    if getattr(data, 'dx', None) is None
-                    else np.array(data.dx, dtype=float, copy=True)
-                ),
                 fitted_curve=dataset_outcome.fitted_curve,
                 fit_index=dataset_outcome.fit_index,
                 residuals=dataset_outcome.residuals,
-                objective_residuals=root * dataset_outcome.residuals,
+                parameters=by_dataset[dataset_outcome.name],
             )
+            for dataset_outcome in outcome.datasets
+        }
 
         dof = outcome.n_points - graph.n_free
         on_bounds: list[tuple[str, str]] = []
@@ -2103,6 +2628,50 @@ class MultiFitter:
             on_bounds=on_bounds,
             datasets=datasets,
             fit_context=None,
+        )
+
+    @staticmethod
+    def _dataset_result(
+        entry: _Entry,
+        *,
+        n_points: int,
+        chisq: float,
+        weight: float,
+        fitted_curve: np.ndarray,
+        fit_index: np.ndarray | None,
+        residuals: np.ndarray,
+        parameters: dict[str, MultiParameter],
+    ) -> DatasetResult:
+        """One dataset's share of a result, with copies of the data it was fitted to.
+
+        Copied, not referenced: the result must keep describing one coherent
+        fit even after the dataset is reconfigured, replaced or removed.
+        """
+        data = entry.fitter.data
+        two_d = entry.fitter.is_2d
+        sigma = uncertainty(data)
+        dq = None if two_d else getattr(data, 'dx', None)
+        return DatasetResult(
+            name=entry.name,
+            model=entry.fitter.model_name or '',
+            n_points=n_points,
+            chisq=chisq,
+            objective_contribution=weight * chisq,
+            weight=weight,
+            q_range=entry.fitter.get_q_range(),
+            resolution=entry.fitter._resolution.describe(),
+            parameters=parameters,
+            observed_q=np.array(q_magnitude(data), dtype=float, copy=True),
+            observed_intensity=np.array(intensity(data), dtype=float, copy=True),
+            observed_uncertainty=None if sigma is None else np.array(sigma, copy=True),
+            observed_dq=None if dq is None else np.array(dq, dtype=float, copy=True),
+            fitted_curve=fitted_curve,
+            fit_index=fit_index,
+            residuals=residuals,
+            objective_residuals=math.sqrt(weight) * residuals,
+            observed_qx=np.array(data.qx_data, dtype=float, copy=True) if two_d else None,
+            observed_qy=np.array(data.qy_data, dtype=float, copy=True) if two_d else None,
+            grid=build_grid(data) if two_d else None,
         )
 
     def _commit(self, graph: CompiledGraph, root_values: np.ndarray) -> None:
@@ -2155,6 +2724,7 @@ class MultiFitter:
                 'resolution': entry.fitter.get_resolution(),
                 'data': fingerprint_arrays(entry.fitter.data),
                 'config': config_digest(entry.fitter._param_manager.export_config()),
+                **({'selection': entry.fitter._selection.digest()} if entry.fitter.is_2d else {}),
             }
             for entry in self._entries.values()
         }
@@ -2207,10 +2777,15 @@ class MultiFitter:
         ``Residual`` always equals ``(I_fit - I_exp) / dI_exp``.
         """
         index = entry.selection()
-        q = entry.observed_q[index]
-        intensity = entry.observed_intensity[index]
-        uncertainty = (
-            np.full(len(q), np.nan)
+        if entry.is_2d:
+            coordinates = [entry.observed_qx[index], entry.observed_qy[index]]
+            names = ['Qx', 'Qy']
+        else:
+            coordinates = [entry.observed_q[index]]
+            names = ['Q']
+        observed = entry.observed_intensity[index]
+        sigma = (
+            np.full(len(observed), np.nan)
             if entry.observed_uncertainty is None
             else entry.observed_uncertainty[index]
         )
@@ -2231,9 +2806,9 @@ class MultiFitter:
         rows = [
             [_csv_number(value) for value in row]
             for row in zip(
-                q,
-                intensity,
-                uncertainty,
+                *coordinates,
+                observed,
+                sigma,
                 entry.fitted_curve,
                 entry.residuals,
                 entry.objective_residuals,
@@ -2241,7 +2816,7 @@ class MultiFitter:
             )
         ]
         return _csv_text(
-            ['Q', 'I_exp', 'dI_exp', 'I_fit', 'Residual', 'Objective_residual'],
+            [*names, 'I_exp', 'dI_exp', 'I_fit', 'Residual', 'Objective_residual'],
             rows,
             header=header,
         )
@@ -2283,18 +2858,97 @@ class MultiFitter:
 
 
 def _reject_unsupported_data(name: str, fitter: IQuana) -> None:
-    """Refuse 2D and SESANS data before it is added: neither is supported in joint fits yet."""
+    """Refuse SESANS data before it is added: it is not supported in joint fits yet."""
     if fitter.is_sesans:
         raise ValueError(
             f"Cannot add '{name}': SESANS data is not supported by MultiFitter in this "
             'version. Fit it on its own with IQuana.'
         )
-    if fitter.is_2d:
-        raise TypeError(
-            f"Cannot add '{name}': MultiFitter supports 1D data only. Fit 2D datasets "
-            'one at a time with IQuana, or fit 1D cuts of them together '
-            '(fitter.circular_average(), fitter.sector_average()).'
+
+
+def _check_multi_document(document: dict[str, Any]) -> None:
+    """Validate the shape of a joint-analysis document, naming the offending key."""
+    datasets = document.get('datasets')
+    _require(isinstance(datasets, list) and bool(datasets), 'datasets', 'must be a non-empty list')
+    names = []
+    for position, item in enumerate(datasets):
+        where = f'datasets[{position}]'
+        _require(isinstance(item, dict), where, 'must be a mapping')
+        _require(isinstance(item.get('name'), str), f'{where}.name', 'must be a string')
+        _require(_is_number(item.get('weight')), f'{where}.weight', 'must be a number')
+        _require(isinstance(item.get('analysis'), dict), f'{where}.analysis', 'must be a mapping')
+        check_analysis_document(item['analysis'], prefix=f'{where}.analysis.')
+        names.append(item['name'])
+
+    for key in ('sharing', 'links', 'constraints'):
+        _require(isinstance(document.get(key, []), list), key, 'must be a list')
+    for position, item in enumerate(document.get('sharing', [])):
+        where = f'sharing[{position}]'
+        _require(isinstance(item, dict), where, 'must be a mapping')
+        members = item.get('members')
+        _require(
+            isinstance(members, list) and all(isinstance(m, str) for m in members),
+            f'{where}.members',
+            'must be a list of strings',
         )
+        _require(isinstance(item.get('label'), str), f'{where}.label', 'must be a string')
+        _require(
+            item.get('source') is None or isinstance(item['source'], str),
+            f'{where}.source',
+            'must be a string or null',
+        )
+    for position, item in enumerate(document.get('links', [])):
+        where = f'links[{position}]'
+        _require(isinstance(item, dict), where, 'must be a mapping')
+        for key in ('follower', 'leader'):
+            _require(isinstance(item.get(key), str), f'{where}.{key}', 'must be a string')
+    for position, item in enumerate(document.get('constraints', [])):
+        where = f'constraints[{position}]'
+        _require(isinstance(item, dict), where, 'must be a mapping')
+        for key in ('target', 'kind', 'text'):
+            _require(isinstance(item.get(key), str), f'{where}.{key}', 'must be a string')
+        _require(isinstance(item.get('previous'), dict), f'{where}.previous', 'must be a mapping')
+        if item['kind'] == 'constant':
+            _require(_is_number(item.get('value')), f'{where}.value', 'must be a number')
+
+    result = document.get('result')
+    if result is None:
+        return
+    _require(isinstance(result, dict), 'result', 'must be a mapping or null')
+    for key in ('fit_context', 'parameters', 'datasets'):
+        _require(isinstance(result.get(key), dict), f'result.{key}', 'must be a mapping')
+    _require(
+        result.get('chisq') is None or _is_number(result['chisq']),
+        'result.chisq',
+        'must be a number or null',
+    )
+    _require(
+        isinstance(result['fit_context'].get('digest'), str),
+        'result.fit_context.digest',
+        'must be a string',
+    )
+    _require(
+        sorted(result['datasets']) == sorted(names),
+        'result.datasets',
+        f'must hold exactly the datasets {", ".join(names)}',
+    )
+    for name, saved in result['datasets'].items():
+        _require(isinstance(saved, dict), f'result.datasets.{name}', 'must be a mapping')
+        for key in ('n_points', 'chisq', 'weight'):
+            _require(
+                _is_number(saved.get(key)), f'result.datasets.{name}.{key}', 'must be a number'
+            )
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _close(rebuilt: float, saved: Any) -> bool:
+    """Whether a rebuilt chi-squared matches a saved one (None, from NaN, never does)."""
+    return saved is not None and math.isclose(
+        rebuilt, float(saved), rel_tol=CHISQ_TOLERANCE, abs_tol=1e-12
+    )
 
 
 def _kernel_units(kernel: Any) -> dict[str, str]:
@@ -2327,16 +2981,15 @@ def _canonical_names(manager: Any, name: str) -> list[str]:
 
 def _preview_residuals(data: Any, curve: np.ndarray, fit_index: np.ndarray) -> np.ndarray | None:
     """Residuals for a preview panel, or None when the data carries no dI."""
-    dy = getattr(data, 'dy', None)
+    dy = uncertainty(data)
     if not has_real_data(dy):
         return None
-    selected = np.asarray(dy, dtype=float)[fit_index]
+    selected = dy[fit_index]
     if np.any(selected == 0):
         return None
-    intensity = np.asarray(data.y, dtype=float)[fit_index]
     # The same sign convention the fit uses, so a preview panel and a result
     # panel can be compared without a mental flip.
-    return (curve - intensity) / selected
+    return (curve - intensity(data)[fit_index]) / selected
 
 
 def _csv_number(value: Any) -> str:

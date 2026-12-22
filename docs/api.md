@@ -165,6 +165,8 @@ sharing, linking and constraining each mean.
         - get_fit_report
         - plot_results
         - save_results
+        - save_analysis
+        - load_analysis
 
 ## DatasetHandle
 
@@ -191,6 +193,17 @@ result nobody asked for.
         - set_q_range
         - reset_q_range
         - set_resolution
+        - mask_ring
+        - mask_box
+        - mask_invalid
+        - set_mask
+        - reset_mask
+        - get_mask
+        - enable_magnetism
+        - supports_magnetism
+        - get_magnetic_parameters
+        - is_magnetism_enabled
+        - is_2d
         - get_params
         - get_pd_param
         - get_pd_params

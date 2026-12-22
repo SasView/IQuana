@@ -146,6 +146,8 @@ class TestPublicApi(unittest.TestCase):
             'get_fit_report',
             'plot_results',
             'save_results',
+            'save_analysis',
+            'load_analysis',
         ):
             self.assertTrue(callable(getattr(MultiFitter, name)), name)
 

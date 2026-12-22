@@ -70,7 +70,7 @@ micelles.set_param('volfraction', value=0.2, min=0, max=0.6, vary=True)
 result = micelles.fit()
 print(f'Fitted: {free_values(result)}')
 print(f'Reduced {CHI_SQUARED}: {result["reduced_chisq"]:.3f}')
-micelles.plot_results().show()
+micelles.plot_results()
 
 # ============================================================================
 # Part 2: a simulated polarised image with known truth
@@ -109,7 +109,7 @@ fitter.set_param('sld_M0', value=0.5, min=0.05, max=5, vary=True)
 result = fitter.fit()
 print(f'Fitted: {free_values(result)}')
 print('Truth:  radius = 60, scale = 0.05, sld_M0 = 1.5')
-fitter.plot_results().show()
+fitter.plot_results()
 
 # ============================================================================
 # Part 4: the zero-magnetisation check
