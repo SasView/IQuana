@@ -234,12 +234,14 @@ print(report)               # plain text in a terminal
 report.to_markdown()        # a string for a document or an issue comment
 report.to_dict()            # JSON-safe data (non-finite values become None)
 report.strongly_correlated(threshold=0.95)   # [(param_a, param_b, rho), ...]
+report.checks               # [(code, message), ...]: what to look at, see below
 ```
 
 The report carries a header line (model, engine, resolution, weighting), the
 quality table, one row per parameter with its status (`fitted`, `fixed`,
 `linked → target`, `fitted, on bound (max)`), the correlation matrix when more
-than one parameter varied, and the posterior summary after `fit_bayesian()`.
+than one parameter varied, a **Checks** section when one of the fit-quality
+checks below fires, and the posterior summary after `fit_bayesian()`.
 It is a snapshot: running another fit does not change a report already returned.
 `get_fit_report()` raises if no fit has been run. `plot_model()` previews the
 theory without fitting and produces no result.
@@ -284,6 +286,26 @@ theory without fitting and produces no result.
 - **Strong correlations** mean the data does not separate those parameters.
   `report.strongly_correlated()` lists pairs at |ρ| ≥ 0.95; fix one of them, or
   reparameterize.
+- **The report checks the fit for you.** `report.checks` lists what it found
+  as `(code, message)` pairs, and the report prints them under *Checks*, so they
+  appear in the log after every `fit()`:
+
+    | Code | Fires when | Usual cause |
+    |---|---|---|
+    | `correlated` | two fitted parameters have \|ρ\| ≥ 0.95 | `scale` and an SLD both free; size and polydispersity over a short Q range |
+    | `undetermined` | a fitted parameter's uncertainty is at least its own magnitude, or is infinite | a parameter the Q range does not reach; a background that may well be zero |
+    | `residual_structure` | the residuals change sign far less often than random scatter would (runs test, z ≤ −3) | the wrong model, a sloping background, the wrong resolution, or a Q range that includes a feature the model lacks |
+
+    The checks are advice, not refusals: the fit and its result are unchanged,
+    and nothing is raised as a Python warning. An empty list means none of them
+    fired, not that the model is right. A parameter on a bound is left out of
+    `undetermined`, because the bound warning already covers it. The residual
+    check sorts the residuals by Q first, needs at least 20 points, and runs on
+    1D and SESANS data only: the pixels of a 2D image are not neighbours in
+    storage order. `report.undetermined()` and `report.residual_runs` (the
+    numbers of the runs test) give the details; the thresholds are
+    `iquana.report.UNDETERMINED_RELATIVE_ERROR` and
+    `iquana.report.RESIDUAL_RUNS_Z`. `MultiFitter`'s report does not run them.
 - **Convergence is `None` on the bumps engine.** bumps reports success for every
   fit regardless of the outcome, so there is no verdict to pass on; the message
   carries the iteration count and the configured maximum instead.
@@ -1583,9 +1605,10 @@ some cases. A mismatch there is not an IQuana bug:
 
 ### What stays 1D
 
-`compare()`, `plot_posterior_predictive()`, `MultiFitter`, `fit_series()`, the
-`data_ops` arithmetic, `modelfree` and P(r) inversion accept 1D data only and
-say so; a circular or sector average of the image is the way in. Composite models
+`compare()`, `plot_posterior_predictive()`, `fit_series()`, the `data_ops`
+arithmetic, `modelfree` and P(r) inversion accept 1D data only and say so; a
+circular or sector average of the image is the way in. `MultiFitter` takes 2D
+data; see [2D and polarised data](multifit.md#2d-and-polarised-data). Composite models
 (`set_models()`) still need the bumps engine. Component maps
 (`show_components=True`) are not drawn for 2D data.
 
@@ -1686,9 +1709,12 @@ cross_term = data_ops.subtract(minus.sector_average('vertical', bins=across), ac
 `annular_average(...).fit_sin2()` measures the sin² anisotropy; see "From 2D
 to 1D" for what its φ₀ means in each channel.
 
-**Not yet.** Simultaneous fits of several spin channels (`MultiFitter`),
-models with vector SLDs (`core_multi_shell`, `onion`), and the beta
-approximation of structure factors in 2D.
+To fit several spin channels of one sample together, with the nuclear and
+magnetic parameters shared between them, use `MultiFitter`: see
+[2D and polarised data](multifit.md#2d-and-polarised-data).
+
+**Not yet.** Models with vector SLDs (`core_multi_shell`, `onion`), and the
+beta approximation of structure factors in 2D.
 
 See `notebooks/magnetic_2d_fitting.ipynb` and
 `examples/magnetic_2d_example.py` for a complete walk-through, and

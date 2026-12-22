@@ -401,6 +401,116 @@ component beneath the total, as the single-fit plots do. The curves are on
 `result.datasets[name].component_curves`, and stack onto the fitted curve
 together with the background.
 
+## 2D and polarised data
+
+A dataset can be a 2D detector image. The usual reason is polarised SANS: the
+spin channels of one sample (`++`, `--`, `+-`, `-+`, or the SANSPOL `+` and `-`)
+are separate measurements of the same nuclear and magnetic structure, and
+fitting them together determines the magnetisation better than fitting one
+channel at a time.
+
+Each channel is one dataset with its own beam preset. Masks and magnetism are
+set on the dataset's handle, as on a single `IQuana`, and the physics is shared
+between the channels:
+
+```python
+from iquana import MultiFitter, examples
+
+fit = MultiFitter()
+for name, beam in (('plus', 'sanspol+'), ('minus', 'sanspol-')):
+    # SasView's S50 SANSPOL example, bundled with sasdata
+    entry = fit.add(name, examples.example_path(f'sanspol_{name}'), model='sphere')
+    entry.mask_ring(qmax=0.008)          # the beam stop
+    entry.mask_invalid()                 # pixels with dI = 0
+    entry.enable_magnetism(beam=beam)
+    entry.set_param('sld_mtheta', value=90)
+    entry.set_param('radius', value=70, min=10, max=200, vary=True)
+    entry.set_param('scale', value=0.002, min=1e-6, max=1, vary=True)
+    entry.set_param('sld_M0', value=1.0, min=0.01, max=5, vary=True)
+
+fit.share('radius', 'scale', 'sld_M0')
+result = fit.fit()
+```
+
+The handle methods are the single fitter's: `mask_ring()`, `mask_box()`,
+`mask_invalid()`, `set_mask()`, `reset_mask()`, `get_mask()`, and
+`enable_magnetism()`, `supports_magnetism()`, `get_magnetic_parameters()`,
+`is_magnetism_enabled()`. Once magnetism is enabled, the magnetic parameters
+are ordinary parameters of that dataset: `plus.sld_M0`, `minus.up_frac_i` and so
+on can be set, shared, linked and constrained like any other. 1D and 2D
+datasets can be fitted together, for example a reduced 1D curve beside one
+image.
+
+To share everything except the polarisation, list the parameters:
+
+```python
+spin = {'up_frac_i', 'up_frac_f'}
+fit.share(*[name for name in fit['plus'].params if name not in spin])
+```
+
+To fit one polariser efficiency for both channels instead of fixing it, vary
+the `+` channel's spin fraction and define the `-` one from it:
+
+```python
+fit.set_param('plus.up_frac_i', min=0.5, max=1.0, vary=True)
+fit.constrain('minus.up_frac_i', '1 - plus.up_frac_i')
+```
+
+`describe()` shows each dataset's beam preset (`magnetism: sanspol+`), or
+`custom` once a spin fraction has been set by hand. A beam preset cannot be
+applied to a dataset whose `up_frac_i` or `up_frac_f` belongs to a share, link
+or constraint, because the relationship defines that value. Remove the
+relationship first.
+
+Before a fit, every 2D dataset is checked as a single fit would check it, at the
+values and ranges the joint fit will use. So an `sld_M0` that another dataset
+lets reach zero, through sharing or a constraint, is refused for a spin-flip
+channel, where sasmodels' kernel would jump at zero. The same check refuses the
+beta approximation and warns about magnetic parameters the model does not
+respond to. Each message starts with the dataset's name.
+
+For a 2D dataset:
+
+- the plots draw one row of three maps (data, model and residuals). Each
+  dataset's maps have their own colour scale. A 1D dataset in the same figure
+  keeps its curve and residual panels;
+- the curve file of `save_results()` has the columns `Qx, Qy, I_exp, dI_exp,
+  I_fit, Residual, Objective_residual`, one row per fitted pixel;
+- `calculate()` returns one value per pixel, NaN where a pixel is excluded. A
+  custom `q=` grid is 1D and is refused for a 2D dataset.
+
+## Saving and reloading
+
+```python
+fit.save_analysis('spin_channels.json')
+fit = MultiFitter.load_analysis('spin_channels.json')
+```
+
+The file holds one analysis document per dataset, of the same kind
+`IQuana.save_analysis()` writes: the data source, the model, the parameter
+table, the resolution, the Q range and the pixel mask. It also holds the
+dataset weights and the shares, links and constraints between the datasets.
+Loading recompiles the relationships from these, so the reloaded analysis has
+the same parameter table, sharing and constraints as the saved one.
+
+The fit result is saved only while it still describes the analysis. Change a
+parameter, a mask, a weight or a relationship after the fit, and the setup is
+saved without the result; the log says so. On loading, the result is attached
+only if the data and the configuration match what it was fitted to, and the
+curves rebuilt from the file give the saved chi-squared.
+
+Data files are found next to the analysis file first, then at their original
+paths. A 1D dataset that was given in memory is stored in the file. An
+in-memory 2D image is not, so pass it when loading, by dataset name:
+
+```python
+fit = MultiFitter.load_analysis('spin_channels.json', data={'plus': image_plus, 'minus': image_minus})
+```
+
+`data=` also replaces a dataset with another one. The configuration is then
+restored and the result is not. `include_result=False` writes a template: no
+result and no stored arrays, ready for other data.
+
 ## Migration and limits
 
 `MultiFitter` is additive: `IQuana` keeps its API and its optimization
@@ -418,10 +528,7 @@ Not yet supported, and intentionally so until each has its own numerical tests:
   running something untested.
 - **Joint DREAM sampling.** The same problem would sample, but the posterior
   predictive path needs a multi-dataset evaluator.
-- **Saving an analysis to JSON.** `save_results()` exports the outcome;
-  `save_analysis()` for a joint analysis is planned once the result schema has
-  settled. Keep the configuration in a notebook or script meanwhile.
-- **Inequality constraints, fitted error scales, automatic rebalancing, 2D and
+- **Inequality constraints, fitted error scales, automatic rebalancing, and
   SESANS data.**
 
 Fitting N datasets independently with one setup (a temperature scan, a kinetic

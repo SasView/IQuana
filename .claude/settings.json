@@ -1,16 +1,15 @@
 {
   "permissions": {
     "allow": [
-      "mcp__GitKraken__issues_get_detail",
-      "Bash(python -m pytest tests -q -x)",
-      "Bash(gh project list:*)",
-      "Bash(gh project view:*)",
-      "Bash(gh project item-list:*)",
-      "Bash(gh project field-list:*)",
-      "Bash(git check-ignore *)",
-      "Bash(wc -l src/iquana/*.py)",
-      "Bash(python -c \"import reportlab, markdown; print\\(reportlab.Version\\)\")",
-      "Read(//c/Windows/Fonts/**)"
+      "PowerShell(foreach \\($c in 'pandoc','xelatex','pdflatex','lualatex','tectonic','wkhtmltopdf','chrome','msedge','typst'\\) { $g = Get-Command $c -ErrorAction SilentlyContinue; if \\($g\\) { \"$c -> $\\($g.Source\\)\" } else { \"$c -> missing\" } }; Test-Path \"C:\\\\Program Files \\(x86\\)\\\\Microsoft\\\\Edge\\\\Application\\\\msedge.exe\"; Test-Path \"C:\\\\Program Files\\\\Google\\\\Chrome\\\\Application\\\\chrome.exe\"; python -c \"import markdown, sys; print\\('markdown', markdown.__version__\\)\")",
+      "PowerShell(python -c \"import EasyApp, os; print\\(os.path.dirname\\(EasyApp.__file__\\)\\)\")",
+      "Bash(python -m pytest tests/test_startup.py -q)",
+      "PowerShell(gh pr view 389 --repo easyscience/EasyReflectometryApp --json title,state,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,reviews,comments,statusCheckRollup,files,additions,deletions,url)",
+      "Bash(which gh *)",
+      "Read(//c/Program Files/**)",
+      "Bash(gh run *)",
+      "Bash(grep -v \"^\\\\s*$\")",
+      "PowerShell(git ls-remote --heads origin gh-pages)"
     ]
   }
 }
