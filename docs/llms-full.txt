@@ -1,0 +1,700 @@
+# IQuana API on one page
+
+IQuana is a Python library for fitting small-angle neutron scattering (SANS)
+data with any model from the sasmodels library. It reads 1D and 2D data, fits
+with BUMPS or LMFit, and reports parameters, uncertainties and fit quality.
+
+Install: `pip install iquana`
+
+Conventions:
+
+- Q is in Å⁻¹, lengths are in Å, scattering length densities (SLDs) in 10⁻⁶ Å⁻².
+- Every parameter is fixed until `set_param(..., vary=True)`.
+- Methods raise `ValueError` with a message that names the fix.
+- `get_all_models()` lists the model names.
+- `iquana.examples` provides data without a file.
+
+A minimal fit:
+
+```python
+from iquana import IQuana, examples
+
+fitter = IQuana()
+fitter.set_data(examples.simulate('sphere', radius=60, scale=0.01, background=0.01))
+fitter.set_model('sphere')
+fitter.set_param('radius', value=40, min=10, max=200, vary=True)
+fitter.set_param('scale', value=0.02, min=0, max=1, vary=True)
+fitter.set_param('background', value=0.02, min=0, max=1, vary=True)
+result = fitter.fit()
+print(fitter.get_fit_report())
+```
+
+To fit several datasets together with shared parameters, use `MultiFitter`.
+To fit one model to many files, use `fitter.fit_series()`.
+If no model is chosen yet, `fitter.suggest_models()` fits a short list and ranks it.
+
+## Functions
+
+- `get_all_models()`: Fetch all available models from sasmodels.
+- `set_verbosity(level='info')`: Set how much IQuana reports about what it is doing.
+- `get_structure_factors()`: Return the structure-factor model names available in sasmodels.
+- `sld(material, density=None, natural_density=None, molecular_volume=None, wavelength=None)`: The neutron SLD of a formula, in 10⁻⁶ Å⁻², as a plain float.
+- `sld_info(material, density=None, natural_density=None, molecular_volume=None, wavelength=None)`: The full record of one SLD lookup: density provenance, mass, volume, Σb.
+- `solvent_sld(d2o_fraction, basis='volume', h2o_density=0.9982, d2o_density=1.1056)`: The SLD of an H₂O/D₂O mixture, in 10⁻⁶ Å⁻².
+- `contrast(a, b, wavelength=None)`: Δρ and Δρ² between two materials at one wavelength, in 10⁻⁶ Å⁻².
+- `contrast_match(material, density=None, natural_density=None, molecular_volume=None, wavelength=None, basis='volume', h2o_density=0.9982, d2o_density=1.1056)`: The D₂O fraction where an H₂O/D₂O solvent matches the material SLD.
+
+## Constants
+
+- `PD_DEFAULTS = {'pd': 0.0, 'pd_n': 35, 'pd_nsigma': 3.0, 'pd_type': 'gaussian', 'vary': False}`
+- `PD_DISTRIBUTION_TYPES = ['gaussian', 'rectangle', 'lognormal', 'schulz', 'boltzmann']`
+
+## Classes
+
+### IQuana()
+
+A flexible SANS model fitter that works with any SasModels model.
+
+- `load_data(filename, dataset=0)`: Load SANS data from a file.
+- `set_data(data, mask_convention=None)`: Use an in-memory dataset for fitting.
+- `is_2d` (property): True when the loaded dataset is 2D detector data.
+- `is_sesans` (property): True when the loaded dataset is SESANS (or reduced SEMSANS) data.
+- `mask_ring(qmin=0.0, qmax=inf)`: Exclude the pixels with ``qmin <= |Q| <= qmax`` (2D data).
+- `mask_box(qx=None, qy=None)`: Exclude the pixels inside a box (2D data).
+- `mask_invalid()`: Exclude the pixels whose dI is zero or not finite (2D data).
+- `set_mask(mask)`: Replace every user exclusion with *mask* (2D data).
+- `reset_mask()`: Remove every user exclusion; the file's own mask still applies (2D data).
+- `get_mask()`: Pixel counts for 2D data and the boolean array of excluded pixels.
+- `set_q_range(qmin=None, qmax=None)`: Restrict the Q range used for fitting.
+- `reset_q_range()`: Reset the fitting Q range to the full range of the loaded data.
+- `get_q_range()`: Get the Q range currently used for fitting.
+- `circular_average(bins=None, log=False)`: Average the 2D data over the whole detector: I(Q), a fit-ready ``Data1D``.
+- `sector_average(phi, half_width=10.0, mirror=True, bins=None, log=False)`: Average the 2D data inside a sector: I(Q) along one direction.
+- `annular_average(qmin, qmax, bins=36)`: Average the 2D data inside the ring qmin ≤ |Q| ≤ qmax: I(φ).
+- `plot_cuts(*cuts, log_scale=True, show=None)`: Draw the regions of *cuts* on the 2D data, next to their curves.
+- `set_resolution(mode='data', dq_over_q=None, slit_length=None, slit_width=None, accuracy=None)`: State how instrument resolution is applied when the model is evaluated.
+- `get_resolution()`: Return the active resolution setting.
+- `set_weighting(mode='dI')`: Choose which uncertainty divides each residual in the fit.
+- `get_weighting()`: Return the active weighting setting.
+- `set_model(model_name, platform='cpu')`: Set the SANS model to use for fitting.
+- `set_models(*model_names, operation='+', shared=(), **monikers)`: Combine multiple models against the current dataset.
+- `link_params(name, to)`: Create an equality link between two parameters.
+- `unlink_params(name)`: Remove an equality link, restoring the follower's independence.
+- `get_links()`: Return the active parameter equality links (follower -> target).
+- `get_components()`: Return the composite-model components.
+- `model_name` (property): Get the current model name.
+- `params` (property): Get the parameter dictionary.
+- `get_params()`: Display current parameter values and settings in a readable format.
+- `set_param(name, value=None, min=None, max=None, vary=None)`: Configure a model parameter for fitting.
+- `set_structure_factor(structure_factor_name, radius_effective_mode='unconstrained')`: Apply a structure factor to the current model.
+- `remove_structure_factor()`: Remove the current structure factor and revert to the form factor only.
+- `get_structure_factor()`: Get the name of the currently applied structure factor.
+- `supports_polydispersity()`: Check if current model has polydisperse parameters.
+- `get_polydisperse_parameters()`: Get list of polydisperse parameter names.
+- `set_pd_param(param_name, pd_width=None, pd_n=None, pd_nsigma=None, pd_type=None, vary=None)`: Configure polydispersity for a parameter.
+- `get_pd_param(param_name)`: Get polydispersity configuration for a parameter.
+- `enable_polydispersity(enabled=True)`: Enable or disable polydispersity globally.
+- `is_polydispersity_enabled()`: Check if polydispersity is enabled.
+- `get_pd_params()`: Display polydispersity parameter values and settings.
+- `get_varying_pd_params()`: Get list of polydispersity parameters that are set to vary.
+- `supports_magnetism()`: True when the current model has sasmodels' magnetic parameters.
+- `get_magnetic_parameters()`: Names of the model's magnetic parameters, whether or not they are exposed.
+- `is_magnetism_enabled()`: True while the magnetic parameters are part of the model.
+- `enable_magnetism(enabled=True, beam=None, efficiency_in=1.0, efficiency_out=1.0)`: Add sasmodels' magnetic parameters to the model, or remove them.
+- `get_fit_report()`: Return a :class:`~iquana.report.FitReport` for the last fit.
+- `fit(engine='bumps', method=None, **kwargs)`: Perform the fit using the specified engine.
+- `fit_bayesian(method='dream', samples=10000, burn=200, thin=1, pop=10, **kwargs)`: Perform a Bayesian (MCMC) fit using bumps' DREAM sampler.
+- `get_posterior()`: Return the posterior summary from the last Bayesian fit.
+- `plot_posterior_pairs(params=None, show_contours=True, show=None)`: Corner plot of the posterior: marginal densities and pairwise clouds.
+- `plot_param_distribution(param, bins=50, show=None)`: Marginal posterior distribution for one parameter.
+- `plot_posterior_predictive(style='band', n_draws=50, log_scale=None, show=None)`: Posterior predictive check: credible band and/or draws over the data.
+- `plot_param_correlations(threshold=0.0, show=None)`: Heatmap of the posterior parameter correlation matrix.
+- `plot_trace(params=None, show=None)`: Trace plot of the MCMC chains for each sampled parameter.
+- `calculate(q=None, dq=None, qx=None, qy=None)`: Evaluate the model at the current parameter values, without fitting.
+- `plot_model(show_residuals=True, log_scale=None, show=None, show_components=False)`: Plot the data and the model at the current parameters, without fitting.
+- `compare(cases=None, q=None, dq=None, log_scale=None, show=None, show_data=True, **sweep)`: Overlay theory curves for several parameter sets on one plot.
+- `plot_results(show_residuals=True, log_scale=None, show=None, show_components=False)`: Plot experimental data and fitted model.
+- `fit_series(data, *, values=None, variable=None, order=None, start='previous', engine='bumps', method=None, **kwargs)`: Fit many datasets with this fitter's setup, one independent fit each.
+- `suggest_models(candidates=None)`: Fit a short list of models to the loaded 1D data and rank them.
+- `save_results(filename)`: Save fit results to a file.
+- `save_analysis(filename, include_result=True)`: Save the complete analysis setup, and the last fit result, as JSON.
+- `load_analysis(filename, data=None, allow_custom_models=False)`: Rebuild a fitter from a file written by :meth:`save_analysis`.
+- `report(filename=None, fmt=None, offline=False)`: Render a shareable report: settings, result tables and the fit plot.
+
+### MultiFitter()
+
+Fit several datasets at once, with parameters shared or related between them.
+
+- `add(name, data, *, model=None, dataset=0, weight=1.0, platform='cpu')`: Add a named dataset to the analysis.
+- `add_fitter(name, fitter, *, weight=1.0)`: Add a dataset from an already configured :class:`~iquana.IQuana`.
+- `remove(name)`: Remove a dataset.
+- `set_dataset_weight(name, weight)`: Set a dataset's objective coefficient ``a_d``.
+- `names` (property): The dataset names, in the order they were added.
+- `result` (property): The last fit result, or None.
+- `share(*parameters, datasets=None, source=None)`: Make one or more parameters a single quantity across datasets.
+- `unshare(parameter, *, dataset)`: Detach one dataset's parameter from a shared group.
+- `link_params(target, *, to)`: Make one parameter follow another, in either dataset.
+- `unlink_params(target)`: Remove a link created by :meth:`link_params`.
+- `constrain(target, expression)`: Define a parameter's value, removing it from the fitted coordinates.
+- `unconstrain(target)`: Remove a constraint, restoring an independent parameter.
+- `set_param(reference, value=None, min=None, max=None, vary=None)`: Configure a parameter through the graph.
+- `get_constraints()`: Every explicit constraint, as inspectable data.
+- `get_sharing()`: Every quantity held by more than one parameter, after compilation.
+- `get_parameter_table()`: Every parameter of every dataset, with its status in the graph.
+- `describe()`: Print the datasets, relationships and free-parameter count.
+- `calculate(q=None, dq=None)`: Evaluate every model at the current, constraint-resolved parameters.
+- `plot_model(show_residuals=True, log_scale=True, show=None, show_components=False)`: Plot every dataset with its model at the current parameters, without fitting.
+- `plot_results(show_residuals=True, log_scale=True, show=None, objective_residuals=False, show_components=False)`: Plot the fitted model for every dataset.
+- `fit(engine='bumps', method=None, **kwargs)`: Fit every dataset together, through one bumps problem.
+- `get_fit_report()`: A self-rendering report for the last fit.
+- `save_results(directory)`: Write the fit to a directory of CSV files.
+- `save_analysis(filename, include_result=True)`: Save the whole joint analysis, and the last fit result, as JSON.
+- `load_analysis(filename, data=None, allow_custom_models=False)`: Rebuild a joint analysis from a file written by :meth:`save_analysis`.
+
+### DatasetHandle(parent, name)
+
+Configure one dataset of a :class:`MultiFitter`.
+
+- `name` (property): The dataset's identifier within the analysis.
+- `model_name` (property): The model expression this dataset is fitted with.
+- `weight` (property): This dataset's objective coefficient.
+- `data` (property): A copy of the dataset, so edits cannot reach the configured fit.
+- `is_2d` (property): True when this dataset is 2D detector data.
+- `params` (property): A snapshot of the parameter table, with values resolved by the graph.
+- `set_model(model_name, platform='cpu')`: Replace this dataset's model. Rejected while a constraint needs a parameter the new model does not have.
+- `set_models(*model_names, **kwargs)`: Combine several models for this dataset (see :meth:`IQuana.set_models`).
+- `set_structure_factor(structure_factor_name, radius_effective_mode='unconstrained')`: Apply a structure factor to this dataset's model.
+- `remove_structure_factor()`: Revert to the form factor alone.
+- `set_param(name, value=None, min=None, max=None, vary=None)`: Configure a parameter of this dataset.
+- `set_pd_param(param_name, pd_width=None, pd_n=None, pd_nsigma=None, pd_type=None, vary=None)`: Configure polydispersity for a parameter of this dataset.
+- `enable_polydispersity(enabled=True)`: Enable or disable polydispersity for this dataset.
+- `link_params(name, to)`: Link two parameters *within* this dataset.
+- `unlink_params(name)`: Remove a link created by :meth:`link_params`.
+- `set_q_range(qmin=None, qmax=None)`: Restrict the Q range used for this dataset.
+- `reset_q_range()`: Use this dataset's full Q range again.
+- `set_resolution(mode='data', **kwargs)`: Choose how instrument resolution is applied to this dataset.
+- `mask_ring(qmin=0.0, qmax=inf)`: Exclude the pixels with ``qmin <= |Q| <= qmax`` (see :meth:`IQuana.mask_ring`).
+- `mask_box(qx=None, qy=None)`: Exclude the pixels inside a box (see :meth:`IQuana.mask_box`).
+- `mask_invalid()`: Exclude the pixels whose dI is zero or not finite (see :meth:`IQuana.mask_invalid`).
+- `set_mask(mask)`: Replace every user exclusion with *mask* (see :meth:`IQuana.set_mask`).
+- `reset_mask()`: Remove every user exclusion; the file's own mask still applies.
+- `get_mask()`: Pixel counts and the exclusion array (see :meth:`IQuana.get_mask`).
+- `enable_magnetism(enabled=True, beam=None, efficiency_in=1.0, efficiency_out=1.0)`: Add sasmodels' magnetic parameters to this dataset's model, or remove them.
+- `supports_magnetism()`: True when this dataset's model has sasmodels' magnetic parameters.
+- `get_magnetic_parameters()`: Names of the model's magnetic parameters, whether or not they are exposed.
+- `is_magnetism_enabled()`: True while the magnetic parameters are part of this dataset's model.
+- `get_params()`: Print this dataset's parameter table.
+- `get_pd_param(param_name)`: Polydispersity configuration for one parameter.
+- `get_pd_params()`: Print this dataset's polydispersity table.
+- `get_polydisperse_parameters()`: Parameters of this model that support polydispersity.
+- `get_varying_pd_params()`: Polydispersity widths set to vary for this dataset.
+- `supports_polydispersity()`
+- `is_polydispersity_enabled()`
+- `get_q_range()`
+- `get_resolution()`
+- `get_structure_factor()`
+- `get_components()`
+- `get_links()`: Every equality relationship whose follower is a parameter of this dataset.
+
+### MultiFitResult
+
+The result of one simultaneous fit.
+
+Fields: engine, method, converged, message, n_datasets, n_points, n_free, dof, chisq, reduced_chisq, objective, reduced_objective, weighting, constraints, sharing, parameters, cov, cov_labels, cov_source, cov_note, on_bounds, datasets, fit_context
+
+- `weighted` (property): True when any dataset carries a factor other than 1.
+- `corr` (property): Correlation matrix over the free roots, or None when unavailable.
+- `root_parameters()`: One entry per distinct quantity, whether or not the fit varied it.
+- `free_parameters()`: The quantities the optimizer actually moved, each reported once.
+- `to_dict()`: The whole result as strictly JSON-serializable data.
+
+### MultiFitReport(result)
+
+Self-rendering summary of a :class:`MultiFitResult`.
+
+- `strongly_correlated(threshold=0.95)`: Root pairs whose correlation magnitude reaches *threshold*.
+- `to_markdown()`: Markdown report, for a document, an issue comment or a pull request.
+- `to_dict()`: The underlying result as JSON-serializable data.
+
+### SeriesResult(rows, *, variable, template, start, engine, method, fit_options, planned, interrupted=False, parameters=None, loaded_from=None, allow_custom_models=False)
+
+The outcome of :meth:`IQuana.fit_series`: one row per dataset.
+
+- `model` (property): The model expression every row was fitted with.
+- `parameters` (property): The table's parameter columns: what the template varied.
+- `is_sesans` (property): True for a series of SESANS data, False for I(Q), None when no row has data.
+- `flagged()`: The rows carrying a flag, as a read-only :class:`SeriesResult`.
+- `warnings()`: Each distinct warning text raised while fitting, with the number of rows.
+- `table()`: One flat dict per row, the representation every export is built from.
+- `to_dataframe()`: :meth:`table` as a pandas DataFrame indexed by row number.
+- `save_table(filename)`: Write :meth:`table` as CSV, including each failure's reason.
+- `plot(*parameters, show=None)`: Trend plot: each parameter, and reduced χ² at the bottom, against the variable.
+- `plot_fits(rows=None, *, show=None)`: Data and fit for several rows, overlaid.
+- `fitter(row)`: A normal ``IQuana`` holding one row's data, setup and result.
+- `update(row, fitter)`: Replace a row with a repaired fit, then recompute the flags.
+- `save_analysis(filename)`: Save the whole series as JSON: each row a complete single analysis.
+- `load_analysis(filename, allow_custom_models=False)`: Reopen a series written by :meth:`save_analysis`.
+
+### SeriesRow
+
+One dataset of a series: what was fitted, and how it went.
+
+Fields: index, label, value, source, analysis, error, warnings, start_row, edited, source_relative, flags, variable
+
+- `result` (property): The stored fit result, or None for a row without one.
+- `failed` (property)
+- `failure` (property): Why the row has no result, or None when it has one.
+- `flag_names` (property)
+- `on_bounds` (property): The varied parameters this row's fit left on a bound.
+- `varied()`: The parameters this row's fit varied, in the model's parameter order.
+- `estimate(name)`: ``(value, stderr)`` of *name*, each None when missing or not finite.
+- `is_fixed(name)`
+- `bounds(name)`: The bounds *name* was fitted within. Polydispersity widths are [0, 1].
+- `chisq` (property)
+- `reduced_chisq` (property)
+- `n_points` (property)
+- `converged_fit` (property): A completed fit the engine did not call unconverged.
+- `outside_bounds()`: Varied values that ended outside their bounds (``leastsq`` ignores them).
+- `usable_as_start` (property): Whether the next fit of a chain may start from this row's values.
+- `own_flags()`: The flags this row earns on its own; ``jump`` needs its neighbours.
+- `why()`
+
+### ModelSuggestion
+
+One candidate model and its fit.
+
+Fields: model, rank, fitter, chisq, reduced_chisq, bic, delta_bic, n_free, flags, error
+
+- `parameters` (property): The varied parameters, as in the result of ``fit()``; empty if the fit failed.
+
+### ModelSuggestions
+
+The ranked result of :meth:`iquana.IQuana.suggest_models`.
+
+Fields: candidates, verdict, headline, rg, rg_source, n_points
+
+- `best` (property): The first candidate, or None when no candidate could be fitted.
+- `format_summary()`: Return the headline and the ranked candidates as plain text.
+- `to_dict()`: Return the result as JSON-ready data, without the fitters.
+- `plot(top=3, show=None)`: Overlay the data and the fits of the first *top* candidates.
+
+### ConstraintError
+
+A parameter graph that cannot be compiled into a well-posed fit.
+
+### ExpressionError
+
+A constraint expression outside the supported grammar or domain.
+
+### ParameterManager()
+
+Manages model parameters for SANS fitting.
+
+- `polydisperse_params` (property)
+- `initialize_from_kernel(kernel, model_name, components=None)`: Initialize parameters from a SasModels kernel.
+- `get_param_dict()`: Get the full parameter dictionary.
+- `get_param_values()`: Get dictionary of parameter names to current values.
+- `get_canonical_param_values()`: Get current parameter values keyed by canonical sasmodels names.
+- `snapshot_fit_state()`: Capture a stable snapshot of parameter state for fitting engines.
+- `apply_fitted_values(fitted_values)`: Apply fitted values back into regular and PD parameter state.
+- `resolve_name(name)`: Resolve a user-facing parameter name to the key used in ``params``.
+- `canonical_overrides(overrides)`: Translate user-facing parameter overrides to canonical names.
+- `link_params(name, to)`: Create an equality link: *name* (follower) mirrors *to* (target).
+- `unlink_params(name)`: Remove an equality link, restoring the follower's independence.
+- `get_links()`: Return the equality links (follower -> target) in user-facing names.
+- `get_components()`: Return composite components as (prefix, moniker, part_model_name) triples.
+- `register_aliases(components, shared)`: Build the friendly-name alias layer over a loaded composite model.
+- `to_display_name(canonical_name)`: Translate a canonical sasmodels name to its user-facing name.
+- `set_param(name, value=None, min=None, max=None, vary=None)`: Configure a model parameter.
+- `validate_param(name)`: Check if a parameter name exists.
+- `display_params()`: Display current parameter values and settings in a readable format.
+- `backup_params()`: Backup current parameters (used before applying structure factor).
+- `restore_params()`: Restore backed up parameters (used when removing structure factor).
+- `has_backed_up_params()`: Check if there are backed up parameters.
+- `get_backed_up_params()`: Get the backed up form factor parameters.
+- `update_for_product_model(kernel, structure_factor_name, radius_effective_mode='unconstrained')`: Update parameters for a product model (form factor @ structure factor).
+- `remove_structure_factor()`: Remove structure factor and restore form factor parameters.
+- `get_structure_factor()`: Get the name of the currently applied structure factor.
+- `get_radius_effective_mode()`: Get the current radius_effective mode.
+- `update_param_value(name, value)`: Update a parameter's value.
+- `get_varying_params()`: Get list of parameter names that are set to vary.
+- `free_parameter_names()`: The optimizer's dimensions, named as a fit result names them.
+- `varying_params_without_range()`: Describe every varying parameter whose bounds leave nothing to fit.
+- `start_values_outside_bounds()`: Describe every varying start value that lies outside its bounds.
+- `get_polydisperse_parameters()`: Return list of parameter names that support polydispersity.
+- `has_polydisperse_parameters()`: Check if the current model has any polydisperse parameters.
+- `set_pd_param(base_param, pd_width=None, pd_n=None, pd_nsigma=None, pd_type=None, vary=None)`: Configure polydispersity for a specific parameter.
+- `get_pd_param(base_param)`: Get polydispersity configuration for a specific parameter.
+- `toggle_pd_visibility(enabled)`: Enable/disable polydispersity globally.
+- `is_pd_enabled()`: Check if polydispersity is globally enabled.
+- `get_pd_params_for_fitting()`: Return polydispersity parameters to include in fitting.
+- `get_varying_pd_params()`: Get list of polydispersity parameter names set to vary.
+- `display_pd_params()`: Display polydispersity parameter values and settings.
+- `backup_pd_state()`: Backup current polydispersity state (used before applying structure factor).
+- `restore_pd_state()`: Restore backed up polydispersity state (used when removing structure factor).
+- `has_backed_up_pd_state()`: Check if there is backed up polydispersity state.
+- `export_config()`: Return everything this manager holds, as plain nested data.
+- `import_config(config)`: Restore a state produced by :meth:`export_config`.
+- `clear()`: Clear all parameters and reset state.
+- `magnetism_unsupported_reason()`: Why the current model cannot use magnetism, or None when it can.
+- `magnetic_parameter_names()`: User-facing names of the model's magnetic parameters, exposed or not.
+- `is_magnetism_enabled()`
+- `magnetic_beam()`
+- `set_magnetism_enabled(enabled)`: Expose or hide the magnetic parameters.
+- `set_magnetic_beam(beam, up_frac_i, up_frac_f)`: Apply a beam preset's spin fractions and remember its name.
+
+### FitResultContract
+
+Stable internal fit-result contract used across post-fit operations.
+
+Fields: engine, method, chisq, reduced_chisq, n_points, n_free, dof, weighting_note, parameters, artifacts, resolution, weighting, converged, message, cov, cov_labels, cov_source, on_bounds, fit_context
+
+- `is_preview` (property): True for a theory preview (model at current values, no fit).
+- `to_legacy_dict()`: Expose the historical dict-based result shape for public compatibility.
+- `require_fitted_curve()`: Return the fitted curve or raise if the contract is incomplete.
+- `require_posterior()`: Return the posterior sample, or raise if this fit has none.
+- `save_csv(filename, model_name, data)`: Save fit results, fitted curve, and residuals to CSV.
+
+### PosteriorSummary
+
+Posterior sample chain and per-parameter statistics from a Bayesian fit.
+
+Fields: labels, samples, logp, chains, best, mean, median, std, ci_68, ci_95, diagnostics
+
+- `n_samples` (property)
+- `n_params` (property)
+- `index_of(param)`: Return the chain column for a parameter name.
+- `format_summary()`: Return a table of per-parameter posterior statistics.
+- `save_posterior_csv(filename)`: Dump the raw posterior chain to CSV for external analysis.
+
+### PrResult
+
+Result of a P(r) inversion.
+
+Fields: d_max, n_terms, alpha, regularizer, coefficients, covariance, background, background_fitted, background_err, data_chisq, effective_dof, regularization_penalty, n_points_used, accepted, condition_number, rank, uncertainties_fabricated, n_dropped_points, rg, i0, oscillations, positive_fraction, sigma_positive_fraction, r, pr, pr_err, q_fit, iq_fit, sigma_fit
+
+- `coefficient_covariance` (property): Coefficient block of the covariance (background row/column removed).
+- `evaluate_pr(r)`: Evaluate P(r) on an arbitrary r grid.
+- `evaluate_pr_err(r)`: Evaluate the P(r) uncertainty band via the full quadratic form.
+- `evaluate_iq(q)`: Evaluate the fitted I(q) (including the background) on an arbitrary q grid.
+- `format_summary()`: Return an ASCII table of inputs, quality diagnostics and derived outputs.
+- `save_csv(filename)`: Save inputs, diagnostics and the P(r) curve (r, P, dP columns) to CSV.
+- `plot_pr(show=None)`: Plot P(r) with its uncertainty band. Same display convention as plot_results().
+- `plot_fit(data, show=None, log_scale=True)`: Plot data vs the fitted I(q) with residuals.
+
+### InsufficientDataError
+
+The dataset does not carry enough usable points for the request.
+
+### PrEstimationError
+
+A parameter estimation scan found no acceptable candidate.
+
+### ModelFreeResult
+
+What every model-free analysis returns.
+
+Fields: qmin, qmax, background, data_digest, n_total, index, q, intensity, sigma, warnings, uncertainties_fabricated, n_dropped_points, n_nonpositive_points
+
+- `accepted` (property): Boolean mask over the dataset's points: True where the point was used.
+- `n_points` (property)
+- `warning_codes` (property)
+- `format_summary()`: Return an ASCII table of the results, the inputs and every warning.
+- `to_dict()`: All fields as strictly JSON-serializable data (NaN becomes None).
+- `save_csv(filename)`: Write the summary as a commented header, then one row per point used.
+- `plot(data, show=None)`: Plot the analysis over the dataset it was run on.
+
+### ModelFreeFit
+
+A model-free fit: Guinier, power law or Porod.
+
+Fields: qmin, qmax, background, data_digest, n_total, index, q, intensity, sigma, warnings, uncertainties_fabricated, n_dropped_points, n_nonpositive_points, fit, chisq, chisq_linearised, cov, sensitivity, background_sensitivity, method, cov_source, message
+
+- `accepted` (property): Boolean mask over the dataset's points: True where the point was used.
+- `n_points` (property)
+- `warning_codes` (property)
+- `format_summary()`: Return an ASCII table of the results, the inputs and every warning.
+- `to_dict()`: All fields as strictly JSON-serializable data (NaN becomes None).
+- `save_csv(filename)`: Write the summary as a commented header, then one row per point used.
+- `plot(data, show=None)`: Plot the analysis over the dataset it was run on.
+- `parameters` (property): Parameters in the fit engines' shape, as :class:`FitReport` reads them.
+- `theta` (property): All parameter values, in :attr:`parameters` order.
+- `cov_labels` (property)
+- `n_free` (property)
+- `dof` (property)
+- `reduced_chisq` (property)
+- `evaluate(q)`: The fitted intensity, background included, on any Q grid.
+- `report()`: The fit as a :class:`~iquana.report.FitReport`, like a model fit's.
+
+### GuinierResult
+
+Result of :func:`iquana.modelfree.guinier`.
+
+Fields: qmin, qmax, background, data_digest, n_total, index, q, intensity, sigma, warnings, uncertainties_fabricated, n_dropped_points, n_nonpositive_points, fit, chisq, chisq_linearised, cov, sensitivity, background_sensitivity, method, cov_source, message, kind, radius, radius_err, intercept, intercept_err, qr_min, qr_max, qr_limit, window_selected, curvature, curvature_err
+
+- `title` (property): Heading of the summary and the plot, naming the kind of Guinier law.
+- `accepted` (property): Boolean mask over the dataset's points: True where the point was used.
+- `n_points` (property)
+- `warning_codes` (property)
+- `format_summary()`: Return an ASCII table of the results, the inputs and every warning.
+- `to_dict()`: All fields as strictly JSON-serializable data (NaN becomes None).
+- `save_csv(filename)`: Write the summary as a commented header, then one row per point used.
+- `plot(data, show=None)`: Plot the analysis over the dataset it was run on.
+- `model_label` (property): Name of the fitted law in a report: ``guinier`` or ``guinier_<kind>``.
+- `y_label` (property): Y axis label of the Guinier plot for this kind of law.
+- `parameters` (property): Parameters in the fit engines' shape, as :class:`FitReport` reads them.
+- `theta` (property): All parameter values, in :attr:`parameters` order.
+- `cov_labels` (property)
+- `n_free` (property)
+- `dof` (property)
+- `reduced_chisq` (property)
+- `evaluate(q)`: The fitted intensity, background included, on any Q grid.
+- `report()`: The fit as a :class:`~iquana.report.FitReport`, like a model fit's.
+- `rg` (property)
+- `rg_err` (property)
+- `i0` (property)
+- `i0_err` (property)
+- `sphere_radius` (property): √(5/3)·Rg: the radius of a homogeneous sphere with this Rg.
+- `cross_section_radius` (property): √2·Rc: the radius of a solid circular cross-section with this Rc.
+- `thickness` (property): √12·Rt: the thickness of a homogeneous sheet with this Rt.
+
+### PowerLawResult
+
+Result of :func:`iquana.modelfree.power_law`: I − B = A·q⁻ⁿ.
+
+Fields: qmin, qmax, background, data_digest, n_total, index, q, intensity, sigma, warnings, uncertainties_fabricated, n_dropped_points, n_nonpositive_points, fit, chisq, chisq_linearised, cov, sensitivity, background_sensitivity, method, cov_source, message, exponent, exponent_err, prefactor, prefactor_err, background_err, background_fitted
+
+- `accepted` (property): Boolean mask over the dataset's points: True where the point was used.
+- `n_points` (property)
+- `warning_codes` (property)
+- `format_summary()`: Return an ASCII table of the results, the inputs and every warning.
+- `to_dict()`: All fields as strictly JSON-serializable data (NaN becomes None).
+- `save_csv(filename)`: Write the summary as a commented header, then one row per point used.
+- `plot(data, show=None)`: Plot the analysis over the dataset it was run on.
+- `parameters` (property): Parameters in the fit engines' shape, as :class:`FitReport` reads them.
+- `theta` (property): All parameter values, in :attr:`parameters` order.
+- `cov_labels` (property)
+- `n_free` (property)
+- `dof` (property)
+- `reduced_chisq` (property)
+- `evaluate(q)`: The fitted intensity, background included, on any Q grid.
+- `report()`: The fit as a :class:`~iquana.report.FitReport`, like a model fit's.
+
+### PorodResult
+
+Result of :func:`iquana.modelfree.porod`: I = Kp·q⁻⁴ + B.
+
+Fields: qmin, qmax, background, data_digest, n_total, index, q, intensity, sigma, warnings, uncertainties_fabricated, n_dropped_points, n_nonpositive_points, fit, chisq, chisq_linearised, cov, sensitivity, background_sensitivity, method, cov_source, message, porod_constant, porod_constant_err, background_err, free_exponent, free_exponent_err
+
+- `accepted` (property): Boolean mask over the dataset's points: True where the point was used.
+- `n_points` (property)
+- `warning_codes` (property)
+- `format_summary()`: Return an ASCII table of the results, the inputs and every warning.
+- `to_dict()`: All fields as strictly JSON-serializable data (NaN becomes None).
+- `save_csv(filename)`: Write the summary as a commented header, then one row per point used.
+- `plot(data, show=None)`: Plot the analysis over the dataset it was run on.
+- `parameters` (property): Parameters in the fit engines' shape, as :class:`FitReport` reads them.
+- `theta` (property): All parameter values, in :attr:`parameters` order.
+- `cov_labels` (property)
+- `n_free` (property)
+- `dof` (property)
+- `reduced_chisq` (property)
+- `evaluate(q)`: The fitted intensity, background included, on any Q grid.
+- `report()`: The fit as a :class:`~iquana.report.FitReport`, like a model fit's.
+- `specific_surface(delta_sld)`: S/V = Kp × 10⁴ / (2π·d²) in Å⁻¹, d the SLD difference in 10⁻⁶ Å⁻².
+
+### InvariantResult
+
+Result of :func:`iquana.modelfree.invariant`: Q* = ∫q²(I − B)dq in three parts.
+
+Fields: qmin, qmax, background, data_digest, n_total, index, q, intensity, sigma, warnings, uncertainties_fabricated, n_dropped_points, n_nonpositive_points, qstar, qstar_err, low_q_part, low_q_part_err, measured_part, measured_part_err, high_q_part, high_q_part_err, low_q_method, high_q_method, low_q_curve, high_q_curve, delta_sld, known_volume_fraction, phi_product, phi_product_err, volume_fraction, volume_fraction_err, volume_fraction_complement, specific_surface_porod, specific_surface_porod_err, specific_surface_invariant, specific_surface_invariant_err, scale_check
+
+- `accepted` (property): Boolean mask over the dataset's points: True where the point was used.
+- `n_points` (property)
+- `warning_codes` (property)
+- `format_summary()`: Return an ASCII table of the results, the inputs and every warning.
+- `to_dict()`: All fields as strictly JSON-serializable data (NaN becomes None).
+- `save_csv(filename)`: Write the summary as a commented header, then one row per point used.
+- `plot(data=None, show=None)`: Plot q²·(I − B) with the extrapolated areas shaded. *data* is not needed.
+- `low_q_fraction` (property)
+- `measured_fraction` (property)
+- `high_q_fraction` (property)
+- `specific_surface` (property): S/V in Å⁻¹ by the scale-free route when available, else the Porod route.
+
+### KratkyCurve
+
+Result of :func:`iquana.modelfree.kratky`: a transform, not a fit.
+
+Fields: qmin, qmax, background, data_digest, n_total, index, q, intensity, sigma, warnings, uncertainties_fabricated, n_dropped_points, n_nonpositive_points, x, y, dy, dimensionless, peak_position, peak_height
+
+- `accepted` (property): Boolean mask over the dataset's points: True where the point was used.
+- `n_points` (property)
+- `warning_codes` (property)
+- `format_summary()`: Return an ASCII table of the results, the inputs and every warning.
+- `to_dict()`: All fields as strictly JSON-serializable data (NaN becomes None).
+- `save_csv(filename)`: Write the summary as a commented header, then one row per point used.
+- `plot(data=None, show=None)`: Plot the curve. *data* is accepted for symmetry and not needed.
+
+### ModelFreeError
+
+The data cannot give a meaningful answer to the requested analysis.
+
+### GenericScatteringCalculator
+
+Re-exported from sinccity.calculator.
+
+### AnnularAverage
+
+I(φ) inside a ring of a 2D image, from :func:`annular_average`.
+
+Fields: phi, intensity, uncertainty, n_pixels, q_mean, qmin, qmax, bin_width, source, n_used, n_total, uncertainties_from_scatter, image, pixels, warnings
+
+- `title` (property)
+- `warning_codes` (property)
+- `format_summary()`: An ASCII table of the ring, its bins and every warning.
+- `save_csv(filename)`: Write the summary as a commented header, then one row per angular bin.
+- `plot(show=None)`: I(φ) with error bars, as a plotly figure.
+- `fit_sin2(phi0=None)`: Fit I(φ) = A + B·sin²(φ − φ₀).
+
+### AnisotropyFit
+
+Result of :meth:`AnnularAverage.fit_sin2`: I(φ) = A + B·sin²(φ − φ₀).
+
+Fields: a, a_err, b, b_err, phi0, phi0_err, phi0_fitted, chisq, n_points, cov, cov_labels, ring, warnings
+
+- `ratio` (property): B / A: the size of the anisotropy relative to the isotropic part.
+- `dof` (property)
+- `reduced_chisq` (property)
+- `warning_codes` (property)
+- `evaluate(phi)`: A + B·sin²(φ − φ₀) at the angles *phi*, in degrees.
+- `format_summary()`: An ASCII table of A, B, φ₀ and the fit quality, then every warning.
+- `report()`: The fit as a :class:`~iquana.report.FitReport`, like a model-free fit's.
+- `plot(show=None)`: The ring with the fitted curve, as a plotly figure.
+
+### SldInfo
+
+One SLD lookup: the number, its density provenance and every warning.
+
+Fields: formula, formula_hill, density, density_source, natural_density, mass, molecular_volume, scattering_length, sld, sld_imag, sld_inc, energy_dependent, wavelength, warnings, notes
+
+- `warning_codes` (property)
+- `format_summary()`
+- `to_dict()`
+
+### ContrastResult
+
+Δρ between two materials at one wavelength, in 10⁻⁶ Å⁻².
+
+Fields: sld_a, sld_b, label_a, label_b, warnings
+
+- `delta` (property)
+- `delta_squared` (property)
+- `warning_codes` (property)
+- `format_summary()`
+- `to_dict()`
+
+### MatchPoint
+
+The D₂O fraction where the solvent matches the material SLD.
+
+Fields: sld, d2o_fraction, basis, h2o_density, d2o_density, solvent_range, wavelength, label, material, warnings
+
+- `warning_codes` (property)
+- `contrast_at(d2o_fraction)`: Δρ at a given D₂O fraction, on this result's basis and densities.
+- `format_summary()`
+- `to_dict()`
+- `plot(show=None)`
+
+### SldError
+
+The material or the arguments cannot give a meaningful SLD.
+
+## Modules
+
+### iquana.data_ops
+
+Dataset arithmetic and 2D-to-1D averages for SANS data.
+
+- `load(filename, dataset=0)`: Load a SANS dataset from a file and return a fit-ready ``Data1D``.
+- `add(a, b)`: Return ``a + b`` as a new fit-ready dataset.
+- `subtract(a, b)`: Return ``a − b`` as a new fit-ready dataset. Order matters.
+- `multiply(a, b)`: Return ``a × b`` as a new fit-ready dataset.
+- `divide(a, b)`: Return ``a / b`` as a new fit-ready dataset. Order matters.
+- `circular_average(data, qmin=None, qmax=None, bins=None, log=False, mask=None, mask_convention=None)`: Average a 2D image over the whole detector: I(Q).
+- `sector_average(data, phi, half_width=10.0, mirror=True, qmin=None, qmax=None, bins=None, log=False, mask=None, mask_convention=None)`: Average a 2D image inside a sector: I(Q) along one direction.
+- `annular_average(data, qmin, qmax, bins=36, mask=None, mask_convention=None)`: Average a 2D image inside the ring qmin ≤ |Q| ≤ qmax: I(φ).
+- `plot_cuts(data, *cuts, mask=None, mask_convention=None, log_scale=True, show=None)`: Draw the regions of *cuts* on the 2D image *data*, next to their curves.
+- `sesans(spin_echo_length, *, polarisation=None, depolarisation=None, error=None, wavelength, acceptance, thickness=None)`: Build a fit-ready SESANS dataset from arrays, such as reduced SEMSANS data.
+
+### iquana.examples
+
+Example datasets and simulated data (issue #53).
+
+- `Example`
+- `describe(name=None)`: Print a human-readable summary of the bundled examples.
+- `example_path(name)`: Return the filesystem path of a bundled example file.
+- `get_example(name)`: Return the :class:`Example` record for *name*.
+- `list_examples(tag=None)`: Return the names of the bundled examples, optionally filtered by *tag*.
+- `load(name)`: Load a bundled example dataset: a fit-ready ``Data1D``, or a ``Data2D``.
+- `load_fitter(name, quiet=True)`: Return a :class:`IQuana` preloaded with an example and ready to fit.
+- `simulate(model='sphere', qmin=0.005, qmax=0.5, npoints=100, noise=0.02, seed=0, dq=None, q=None, **params)`: Simulate a SANS dataset from any sasmodels model, with known truth.
+- `simulate_2d(model='sphere', qmax=0.2, npixels=64, noise=0.02, seed=0, dq=None, beam=None, **params)`: Simulate a 2D detector image from any sasmodels model, with known truth.
+- `simulate_pair(model='sphere', background_level=0.5, noise=0.02, seed=0, **kwargs)`: Simulate a matched sample and background pair for dataset arithmetic.
+
+### iquana.pr_inversion
+
+P(r) inversion — indirect Fourier transform of I(q) (issue #57).
+
+- `invert(data, d_max, n_terms=10, alpha=0.0, fit_background=True, background=0.0, r_points=101, regularizer='corrected')`: Invert I(q) into the pair distance distribution P(r) on [0, d_max].
+- `auto_invert(data, d_max, fit_background=True, background=0.0, r_points=101, regularizer='corrected')`: One-shot inversion with automatic selection of n_terms and alpha.
+- `estimate_alpha(data, d_max, n_terms, fit_background=True, regularizer='corrected', background=0.0)`: Estimate the regularization constant alpha for a given number of terms.
+- `estimate_n_terms(data, d_max, fit_background=True, regularizer='corrected', background=0.0)`: Estimate the number of basis terms (and the matching alpha).
+- `explore_dmax(data, d_max, n_terms=None, alpha=None, dmin=None, dmax=None, n_points=25, refit_alpha=False, fit_background=True, regularizer='corrected', background=0.0)`: Re-invert over a range of D_max values to locate a stable choice.
+- `PrResult`
+- `DmaxScan`
+- `AlphaEstimate`
+- `NTermsEstimate`
+- `InsufficientDataError`
+- `PrEstimationError`
+- `DEFAULT_N_TERMS`
+- `DEFAULT_R_POINTS`
+- `REGULARIZERS`
+- `SASVIEW_N_REG`
+
+### iquana.modelfree
+
+Model-free first-look analysis: Guinier, power law, Porod, Kratky and the invariant.
+
+- `guinier(data, qmin=None, qmax=None, kind='standard', qr_limit=None, background=0.0, min_points=5)`: Fit a Guinier law to the low-Q end of a 1D dataset.
+- `power_law(data, qmin, qmax, background=0.0, fit_background=False)`: Fit I − B = A·q⁻ⁿ over [qmin, qmax].
+- `porod(data, qmin, qmax=None)`: Fit I = Kp·q⁻⁴ + B over [qmin, qmax]: the Porod constant and the flat background.
+- `kratky(data, guinier=None, background=None)`: Kratky curve of a 1D dataset.
+- `invariant(data, low_q=None, high_q=None, background=None, delta_sld=None, volume_fraction=None, qmin=None, qmax=None)`: Integrate Q* = ∫₀^∞ q²·(I − B) dq: measured part plus two extrapolations.
+- `ModelFreeResult`
+- `ModelFreeFit`
+- `GuinierResult`
+- `PowerLawResult`
+- `PorodResult`
+- `InvariantResult`
+- `KratkyCurve`
+- `ModelFreeError`
+- `InsufficientDataError`
+
+### iquana.structure
+
+Real-space structures and their scattering: SincCity, as IQuana ships it.
+
+- `CalculationInterrupted`
+- `DistanceSpectrum`
+- `GenericScatteringCalculator`
+- `RgResult`
+- `ScatteringProfile`
+- `Structure`
+- `StructureError`
+- `load`
+- `read_gro`
+- `read_pdb`
+- `read_sld`
+- `read_vtk`
+- `set_verbosity`
+- `sinccity_version`

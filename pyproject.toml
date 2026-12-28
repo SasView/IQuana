@@ -91,6 +91,7 @@ lint-check = "ruff check src/ tests/"
 format = "ruff format src/ tests/"
 format-check = "ruff format --check src/ tests/"
 run-demo = "jupyter notebook notebooks/iquana_demo.ipynb"
+llms = "python scripts/build_llms_full.py"
 
 [tool.ruff]
 line-length = 100

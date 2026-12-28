@@ -323,14 +323,17 @@ class GuinierResult(ModelFreeFit):
 
     @property
     def title(self) -> str:  # type: ignore[override]
+        """Heading of the summary and the plot, naming the kind of Guinier law."""
         return f'Guinier analysis ({self.kind})'
 
     @property
     def model_label(self) -> str:  # type: ignore[override]
+        """Name of the fitted law in a report: ``guinier`` or ``guinier_<kind>``."""
         return 'guinier' if self.kind == 'standard' else f'guinier_{self.kind}'
 
     @property
     def y_label(self) -> str:  # type: ignore[override]
+        """Y axis label of the Guinier plot for this kind of law."""
         return ('ln I', 'ln(Q·I)', 'ln(Q²·I)')[GUINIER_KINDS[self.kind].q_power]
 
     def _require(self, kind: str, name: str) -> None:

@@ -44,6 +44,14 @@ result = fitter.fit()
 fitter.plot_results()
 ```
 
+## For AI Assistants
+
+[llms.txt](https://sasview.github.io/IQuana/llms.txt) is an index of this
+documentation, and
+[llms-full.txt](https://sasview.github.io/IQuana/llms-full.txt) holds the whole
+public API on one plain-text page. Give your assistant the second one when it
+writes IQuana code.
+
 ## License
 
 This project is licensed under the BSD 3-Clause License.

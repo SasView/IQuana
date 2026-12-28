@@ -1,0 +1,19 @@
+# IQuana
+
+> IQuana is a Python library for fitting small-angle neutron scattering (SANS) data with any model from the sasmodels library. It covers 1D, 2D, polarised and SESANS data, joint and series fits, Bayesian analysis and model-free analysis.
+
+## Docs
+
+- [API on one page](https://sasview.github.io/IQuana/llms-full.txt): every public function and method, with signatures
+- [Installation](https://sasview.github.io/IQuana/installation/): installing from PyPI, checking that it worked, optional extras
+- [User guide](https://sasview.github.io/IQuana/usage/): loading data, choosing a model, setting parameters, previewing, fitting, plotting and saving
+- [Simultaneous fitting](https://sasview.github.io/IQuana/multifit/): fit several datasets as one problem with shared or related parameters
+- [Series fitting](https://sasview.github.io/IQuana/series/): fit many datasets with one configured fitter and tabulate the parameters along the series
+- [SESANS and SEMSANS](https://sasview.github.io/IQuana/sesans/): fit spin-echo SANS data with the same I(Q) models
+- [Custom models](https://sasview.github.io/IQuana/custom_models/): load your own sasmodels plugin models by path or `custom.` name
+- [Example data](https://sasview.github.io/IQuana/examples/): bundled datasets and a data simulator, so no file is needed
+
+## Optional
+
+- [Full API reference](https://sasview.github.io/IQuana/api/): every class and function with its full docstring
+- [Changelog](https://github.com/SasView/IQuana/blob/main/CHANGELOG.md): what changed in each version

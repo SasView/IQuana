@@ -28,6 +28,16 @@ All notable changes to this project are documented in this file.
   still describes the analysis. In-memory 2D datasets are not stored and are
   passed back with `data={'name': ...}`.
 
+- **`IQuana.suggest_models()`** fits ten candidate models to 1D data, ranks
+  them by the Bayesian information criterion, and returns a `ModelSuggestions`:
+  a verdict (one model fits best, the data cannot tell several apart, or none
+  describes the data) and a fitted `IQuana` for every candidate. The candidates
+  are dilute, single-contrast shapes and empirical laws. See "Suggesting a
+  Model" in the User Guide.
+- **`llms.txt` and `llms-full.txt`** on the documentation site: an index of the
+  documentation and the whole public API on one page, for AI assistants.
+  `pixi run llms` regenerates the second.
+
 - **Fit-quality checks** (roadmap item 4.6). `get_fit_report()` now checks
   the fit and lists what it finds under *Checks*, in every rendering and in
   `to_dict()['checks']`; `report.checks` gives `(code, message)` pairs:
