@@ -72,8 +72,9 @@ def test_llms_txt_structure():
     assert text.startswith('# IQuana\n\n> ')
     assert '\n## Docs\n' in text and '\n## Optional\n' in text
     assert 'https://sasview.github.io/IQuana/llms-full.txt' in text
+    for page in ('installation', 'usage', 'multifit', 'series', 'sesans', 'api'):
+        assert f'(https://sasview.github.io/IQuana/{page}/)' in text
     links = [line for line in text.splitlines() if line.startswith('- ')]
-    assert len(links) == 10
     for line in links:
         assert re.fullmatch(r'- \[[^]]+\]\(https://[^)]+\): \S.*', line), line
 

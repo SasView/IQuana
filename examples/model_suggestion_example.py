@@ -34,7 +34,7 @@ for name, info in suggestions.best.parameters.items():
 suggestions.plot(top=3)
 
 # ============================================================================
-# Part 4: continue from the best candidate, an standard fitted IQuana
+# Part 4: continue from the best candidate, a standard fitted IQuana
 # ============================================================================
 best = suggestions.best.fitter
 best.plot_results()

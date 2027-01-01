@@ -10,7 +10,7 @@ import pytest
 import iquana
 from iquana import IQuana, data_ops, examples
 from iquana.console import logger
-from iquana.suggest import CANDIDATES
+from iquana.suggest import CANDIDATES, ModelSuggestion, _judge
 
 SPHERE = {'radius': 60, 'radius_pd': 0.1, 'scale': 0.01, 'background': 0.01}
 
@@ -105,6 +105,13 @@ class TestPreconditions:
         assert subset.headline.startswith('sphere fits best (next: dab, dBIC = ')
         assert fitter.suggest_models(['sphere']).headline == 'sphere fits best.'
 
+    def test_candidates_must_not_be_one_string(self):
+        fitter = make_fitter()
+        with pytest.raises(TypeError, match=r"such as \['sphere'\], not a string"):
+            fitter.suggest_models('sphere')
+        names = (name for name in ('dab', 'sphere'))
+        assert [c.model for c in fitter.suggest_models(names)] == ['sphere', 'dab']
+
 
 CASES = [
     ('sphere', SPHERE, ('radius', 'radius_pd')),
@@ -138,6 +145,12 @@ CASES = [
     ('power_law', {'power': 3, 'scale': 1e-6, 'background': 0.05}, ('power',)),
     ('dab', {'cor_length': 40, 'scale': 50, 'background': 0.05}, ('cor_length',)),
     ('lorentz', {'cor_length': 40, 'scale': 50, 'background': 0.05}, ('cor_length',)),
+    # A Porod exponent below 3, which the first version could not reach.
+    (
+        'guinier_porod',
+        {'rg': 60, 's': 0.5, 'porod_exp': 2.5, 'scale': 50, 'background': 0.05},
+        ('rg', 's', 'porod_exp'),
+    ),
 ]
 CASE_IDS = [
     'sphere',
@@ -154,6 +167,7 @@ class TestRanking:
     def test_generating_model_ranks_first(self, model, truth, checked):
         suggestions = make_fitter(model, **truth).suggest_models()
         assert suggestions.best.model == model
+        assert suggestions.verdict in ('single', 'ambiguous')
         for name in checked:
             value = suggestions.best.parameters[name]['value']
             assert value == pytest.approx(truth[name], rel=0.05), name
@@ -195,6 +209,102 @@ class TestRanking:
         assert suggestions.rg == pytest.approx(1.3 / 0.005)
         assert suggestions.best is not None
 
+    def test_guinier_follows_the_resolution_setting(self):
+        fitter = make_fitter()
+        fitter.set_resolution('slit', slit_length=0.02)
+        assert fitter.suggest_models(['sphere']).rg_source == 'q-range'
+
+        data = examples.simulate('sphere', noise=0.02, seed=3, npoints=120, **SPHERE)
+        data.dxl = np.full(120, 0.02)
+        data.dxw = np.zeros(120)
+        fitter = IQuana()
+        fitter.set_data(data)
+        fitter.set_resolution('none')
+        assert fitter.suggest_models(['sphere']).rg_source == 'guinier'
+
+    @pytest.mark.parametrize(
+        ('model', 'truth'),
+        [
+            ('power_law', {'power': 3, 'scale': 1e-6, 'background': 0.05}),
+            ('sphere', {'radius': 60, 'scale': 0.01, 'background': 0.01}),
+        ],
+    )
+    def test_exact_fit_is_not_rejected(self, model, truth):
+        fitter = IQuana()
+        fitter.set_data(examples.simulate(model, noise=0, seed=3, npoints=120, **truth))
+        fitter.set_resolution('none')
+        fitter.set_weighting('none')
+        suggestions = fitter.suggest_models()
+        assert suggestions.verdict != 'none_describes'
+        assert 'residual_structure' not in suggestions.best.flags
+
+    def test_background_can_take_either_sign(self):
+        # Over-subtracted data: the true background is -0.003.
+        data = examples.simulate('sphere', noise=0.02, seed=3, npoints=120, **SPHERE)
+        data.y = data.y - 0.013
+        fitter = IQuana()
+        fitter.set_data(data)
+        fitter.set_resolution('none')
+        best = fitter.suggest_models(['sphere']).best
+        assert best.parameters['background']['value'] == pytest.approx(-0.003, abs=0.001)
+        assert best.parameters['radius']['value'] == pytest.approx(60, rel=0.05)
+
+        # A tail above zero still leaves room below it, and the reverse.
+        for shift in (0.0, -0.013):
+            data = examples.simulate('sphere', noise=0.02, seed=3, npoints=120, **SPHERE)
+            data.y = data.y + shift
+            fitter = IQuana()
+            fitter.set_data(data)
+            background = fitter.suggest_models(['dab']).best.fitter.params['background']
+            assert background['min'] < 0 < background['max']
+            assert background['vary']
+
+
+def ranked(*rows):
+    """Fitted candidates for ``_judge``, from (model, delta_bic, flags) rows."""
+    return [
+        ModelSuggestion(model, rank, object(), 1.0, 2.5, delta, delta, 3, list(flags))
+        for rank, (model, delta, flags) in enumerate(rows, start=1)
+    ]
+
+
+class TestVerdict:
+    def test_three_rivals_are_listed(self):
+        verdict, headline = _judge(ranked(('a', 0, ()), ('b', 1, ()), ('c', 2, ()), ('d', 9, ())))
+        assert verdict == 'ambiguous'
+        assert headline.startswith('a, b and c fit equally well')
+
+    def test_structure_in_the_best_fit_with_a_clean_rival(self):
+        rows = (('a', 0, ['residual_structure']), ('b', 2, ()), ('c', 3, ()), ('d', 4, ['x']))
+        verdict, headline = _judge(ranked(*rows))
+        assert verdict == 'ambiguous'
+        assert headline == (
+            'a has the lowest BIC but leaves structure in the residuals; '
+            'b, c and d fit within dBIC < 6 without it.'
+        )
+        verdict, headline = _judge(ranked(*rows[:2]))
+        assert 'b fits within dBIC < 6 without it.' in headline
+
+    def test_structure_everywhere_close_means_none_describes(self):
+        flagged = ['residual_structure']
+        verdict, headline = _judge(ranked(('a', 0, flagged), ('b', 2, flagged), ('c', 40, ())))
+        assert verdict == 'none_describes'
+        assert 'the best one, a, leaves structure' in headline
+
+    def test_close_runner_up_with_structure_is_explained(self):
+        verdict, headline = _judge(ranked(('a', 0, ()), ('b', 2.1, ['residual_structure'])))
+        assert verdict == 'single'
+        assert headline == 'a fits best (next: b, dBIC = 2.1, with structure in the residuals).'
+
+    def test_notes_name_the_model(self):
+        rows = (('a', 0, ['chisq_high', 'not_converged']), ('b', 1, ()))
+        verdict, headline = _judge(ranked(*rows))
+        assert verdict == 'ambiguous'
+        assert 'a and b fit equally well' in headline
+        assert 'The reduced chi-squared of a, 2.5, is above what the error bars allow' in headline
+        assert headline.endswith('The fit of a did not converge, so the ranking may change.')
+        assert 'Its' not in headline
+
 
 class TestFlagsAndFailures:
     def test_failed_candidate_is_listed_last(self, failing_fit):
@@ -213,6 +323,10 @@ class TestFlagsAndFailures:
         )
         assert suggestions.best.error is None
         assert 'failed: RuntimeError: no luck' in str(suggestions)
+        entry = json.loads(json.dumps(suggestions.to_dict(), allow_nan=False))['candidates'][2]
+        assert entry['chisq'] is None and entry['parameters'] == {}
+        figure = suggestions.plot(top=3, show=False)
+        assert len(figure.data) == 3  # the data and the two fitted candidates
 
     def test_all_failed(self, failing_fit):
         failing_fit()
@@ -244,7 +358,40 @@ class TestFlagsAndFailures:
             self.fit_result['converged'] = False
 
         monkeypatch.setattr(IQuana, 'fit', fit)
-        assert 'not_converged' in make_fitter().suggest_models(['sphere']).best.flags
+        suggestions = make_fitter().suggest_models(['sphere'])
+        assert 'not_converged' in suggestions.best.flags
+        assert suggestions.headline.endswith('did not converge, so the ranking may change.')
+
+    def test_converged_start_is_preferred(self, monkeypatch):
+        original = IQuana.fit
+        starts = []
+
+        def fit(self, *args, **kwargs):
+            original(self, *args, **kwargs)
+            starts.append(self)
+            if len(starts) == 1:  # the first start stops early, with the lower chi-squared
+                self.fit_result['converged'] = False
+                self.fit_result['chisq'] = 0.0
+
+        monkeypatch.setattr(IQuana, 'fit', fit)
+        best = make_fitter().suggest_models(['ellipsoid']).best
+        assert len(starts) == 2
+        assert best.fitter is starts[1]
+        assert 'not_converged' not in best.flags
+
+    def test_chisq_high_ignores_uncertainties_outside_the_fit(self):
+        data = examples.simulate(
+            'sphere', noise=0.02, seed=3, npoints=120, radius=60, scale=10, background=10
+        )
+        data.dy[1:] = 0
+        fitter = IQuana()
+        fitter.set_data(data)
+        fitter.set_resolution('none')
+        fitter.set_q_range(qmin=float(data.x[1]))
+        suggestions = fitter.suggest_models(['sphere', 'dab'])
+        assert suggestions.best.reduced_chisq > 10
+        assert all('chisq_high' not in c.flags for c in suggestions)
+        assert 'error bars' not in suggestions.headline
 
     def test_chisq_high_needs_real_uncertainties(self):
         fitter = make_fitter()
@@ -322,6 +469,25 @@ class TestResult:
             result[1].model,
         ]
         assert 'None' not in figure.layout.title.text
+        for top in (0, -1):
+            with pytest.raises(ValueError, match='top must be at least 1'):
+                result.plot(top=top, show=False)
+
+    def test_result_is_a_record_of_the_ranking(self):
+        suggestions = make_fitter().suggest_models(['sphere', 'ellipsoid'])
+        before = suggestions.to_dict()
+        curves = [np.array(trace.y) for trace in suggestions.plot(show=False).data]
+
+        fitter = suggestions['sphere'].fitter
+        fitter.set_param('radius', value=30, vary=False)
+        fitter.fit(engine='lmfit')
+        suggestions['sphere'].parameters.clear()
+
+        assert fitter.fit_result['n_free'] == 3
+        assert suggestions.to_dict() == before
+        assert len(suggestions['sphere'].parameters) == suggestions['sphere'].n_free == 4
+        after = [np.array(trace.y) for trace in suggestions.plot(show=False).data]
+        assert all(np.array_equal(a, b, equal_nan=True) for a, b in zip(curves, after, strict=True))
 
     def test_summary_text(self, result):
         text = result.format_summary()

@@ -269,14 +269,14 @@ Fields: model, rank, fitter, chisq, reduced_chisq, bic, delta_bic, n_free, flags
 
 ### ModelSuggestions
 
-The ranked result of :meth:`iquana.IQuana.suggest_models`.
+The ranked result of :meth:`iquana.IQuana.suggest_models`, indexed by position or by model name: ``result[0]``, ``result['sphere']``.
 
 Fields: candidates, verdict, headline, rg, rg_source, n_points
 
 - `best` (property): The first candidate, or None when no candidate could be fitted.
 - `format_summary()`: Return the headline and the ranked candidates as plain text.
 - `to_dict()`: Return the result as JSON-ready data, without the fitters.
-- `plot(top=3, show=None)`: Overlay the data and the fits of the first *top* candidates.
+- `plot(top=3, show=None)`: Overlay the data and the ranked fits of the first *top* candidates.
 
 ### ConstraintError
 

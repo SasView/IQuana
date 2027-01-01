@@ -3235,6 +3235,7 @@ class IQuana:
             ValueError: If no data is loaded, fewer than 20 points are fitted,
                 or *candidates* is empty, repeats a name or holds an unknown
                 one.
+            TypeError: If *candidates* is a single string, not a list of names.
             NotImplementedError: For 2D and SESANS data.
         """
         self._require_data()

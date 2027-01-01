@@ -12,6 +12,7 @@ the same reason: their curve shape depends on SLD ratios that the data alone
 cannot supply.
 """
 
+import copy
 import math
 import warnings
 from collections.abc import Iterator, Sequence
@@ -22,7 +23,8 @@ import numpy as np
 from plotly.graph_objects import Figure
 
 from .console import logger, raised_level
-from .data.loader import has_real_data
+from .data.resolution import apply_resolution
+from .data.view import uncertainty
 from .fitter import IQuana
 from .modelfree import guinier
 from .plotting import plot_model_comparison
@@ -30,6 +32,10 @@ from .report import _format_number, json_safe
 
 #: ΔBIC from which the better model has "strong evidence" (Kass and Raftery 1995).
 STRONG_EVIDENCE = 6.0
+
+#: A fit whose largest residual is below this fraction of the largest intensity
+#: reproduces the data as far as the single-precision kernels can.
+EXACT_FIT = 1e-5
 
 CAVEAT = (
     'Candidates are dilute, single-contrast shapes and empirical laws; '
@@ -78,8 +84,9 @@ CANDIDATES: dict[str, _Candidate] = {
     'dab': _Candidate(starts=({'cor_length': 1 / math.sqrt(6)},)),
     # I ∝ (1 + q²ξ²)⁻¹ gives Rg² = 3ξ²
     'lorentz': _Candidate(starts=({'cor_length': 1 / math.sqrt(3)},)),
+    # Where porod_exp <= s sasmodels returns the plain power law q^-s.
     'guinier_porod': _Candidate(
-        starts=({'rg': 1.0},), others={'s': (0.5, 0.0, 2.9), 'porod_exp': (3.5, 3.0, 6.0)}
+        starts=({'rg': 1.0},), others={'s': (0.5, 0.0, 2.9), 'porod_exp': (3.5, 1.0, 6.0)}
     ),
 }
 
@@ -91,11 +98,16 @@ class ModelSuggestion:
     ``fitter`` is a fitted :class:`~iquana.IQuana`, independent of the one that
     was asked, ready for ``plot_results()`` or a further fit. A candidate that
     could not be fitted has ``fitter`` None, ``error`` set and NaN statistics.
+    The statistics, ``flags`` and ``parameters`` record the fit that was ranked
+    and do not change when ``fitter`` is edited or fitted again.
 
     ``flags`` holds the codes of ``fitter.get_fit_report().checks``
     (``correlated``, ``undetermined``, ``residual_structure``), then
     ``on_bounds``, ``not_converged`` and ``chisq_high`` (a reduced chi-squared
-    more than three standard deviations above 1, on data with real dI).
+    more than three standard deviations above 1, when every fitted point has
+    its own dI). ``residual_structure`` is left out for a fit that reproduces
+    the data to numerical precision, where the signs of the residuals carry no
+    information.
     """
 
     model: str
@@ -108,28 +120,27 @@ class ModelSuggestion:
     n_free: int
     flags: list[str]
     error: str | None = None
+    _parameters: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
+    _curve: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     @property
     def parameters(self) -> dict[str, dict[str, Any]]:
         """The varied parameters, as in the result of ``fit()``; empty if the fit failed."""
-        if self.fitter is None:
-            return {}
-        parameters = self.fitter.fit_result['parameters']
-        return {name: info for name, info in parameters.items() if not info['fixed']}
+        return copy.deepcopy(self._parameters)
 
 
 @dataclass
 class ModelSuggestions:
-    """The ranked result of :meth:`iquana.IQuana.suggest_models`.
+    """The ranked result of :meth:`iquana.IQuana.suggest_models`, indexed by position or by
+    model name: ``result[0]``, ``result['sphere']``.
 
     ``verdict`` is ``'single'`` (one model fits best), ``'ambiguous'`` (the data
-    cannot tell the leading models apart), ``'none_describes'`` (even the best
-    one leaves structure in the residuals) or ``'none_fitted'``; ``headline``
-    says the same in a sentence. ``rg`` is the radius of gyration the starting
-    values came from, and ``rg_source`` says whether it is a Guinier fit
-    (``'guinier'``) or only 1.3 / q_min (``'q-range'``).
-
-    Index it by position or by model name: ``result[0]``, ``result['sphere']``.
+    cannot tell the leading models apart), ``'none_describes'`` (the best one
+    leaves structure in the residuals and no close rival is free of it) or
+    ``'none_fitted'``; ``headline`` says the same in a sentence. ``rg`` is the
+    radius of gyration the starting values came from, and ``rg_source`` says
+    whether it is a Guinier fit (``'guinier'``) or only 1.3 / q_min
+    (``'q-range'``).
     """
 
     candidates: list[ModelSuggestion]
@@ -138,6 +149,7 @@ class ModelSuggestions:
     rg: float
     rg_source: str
     n_points: int
+    _data: Any = field(default=None, repr=False, compare=False)
 
     @property
     def best(self) -> ModelSuggestion | None:
@@ -185,38 +197,45 @@ class ModelSuggestions:
 
     def to_dict(self) -> dict[str, Any]:
         """Return the result as JSON-ready data, without the fitters."""
-        payload = {f.name: getattr(self, f.name) for f in fields(self) if f.name != 'candidates'}
+        payload = _public_fields(self, skip='candidates')
         payload['candidates'] = [
-            {f.name: getattr(c, f.name) for f in fields(c) if f.name != 'fitter'}
-            | {'parameters': c.parameters}
-            for c in self.candidates
+            _public_fields(c, skip='fitter') | {'parameters': c.parameters} for c in self.candidates
         ]
         return json_safe(payload)
 
     def plot(self, top: int = 3, show: bool | None = None) -> Figure:
-        """Overlay the data and the fits of the first *top* candidates.
+        """Overlay the data and the ranked fits of the first *top* candidates.
 
         Args:
-            top: How many candidates to draw; failed ones are skipped.
+            top: How many candidates to draw, at least 1; failed ones are skipped.
             show: Same display convention as ``IQuana.plot_results()``.
 
         Raises:
-            ValueError: If no candidate could be fitted.
+            ValueError: If *top* is below 1 or no candidate could be fitted.
         """
+        if top < 1:
+            raise ValueError(f'top must be at least 1, got {top}.')
         if self.best is None:
             raise ValueError('Nothing to plot: no candidate could be fitted.')
-        data = self.best.fitter.data
         return plot_model_comparison(
-            x=data.x,
+            x=self._data.x,
             curves={
-                f'{c.model} (chi2r {_format_number(c.reduced_chisq)})': c.fitter.calculate()
+                f'{c.model} (chi2r {_format_number(c.reduced_chisq)})': c._curve
                 for c in self.candidates[:top]
                 if c.fitter is not None
             },
-            data=data,
+            data=self._data,
             model_name='suggested models',
             show=show,
         )
+
+
+def _public_fields(record: Any, skip: str) -> dict[str, Any]:
+    return {
+        f.name: getattr(record, f.name)
+        for f in fields(record)
+        if f.name != skip and not f.name.startswith('_')
+    }
 
 
 @dataclass(frozen=True)
@@ -224,6 +243,7 @@ class _Guess:
     """Starting values read off the fitted points."""
 
     level: float  # intensity of the high-Q tail
+    background_bounds: tuple[float, float]
     rg: float
     rg_source: str
     length_bounds: tuple[float, float]
@@ -248,6 +268,7 @@ def suggest_models(source: IQuana, candidates: Sequence[str] | None = None) -> M
         rg=guess.rg,
         rg_source=guess.rg_source,
         n_points=int(source._fit_index().sum()),
+        _data=None if ranked[0].fitter is None else ranked[0].fitter.data,
     )
     logger.info(result.format_summary())
     return result
@@ -257,6 +278,11 @@ def _select(candidates: Sequence[str] | None) -> list[str]:
     """The models to fit, in table order."""
     if candidates is None:
         return list(CANDIDATES)
+    if isinstance(candidates, str):
+        raise TypeError(
+            f'candidates must be a list of model names, such as [{candidates!r}], not a string.'
+        )
+    candidates = list(candidates)
     unknown = [name for name in candidates if name not in CANDIDATES]
     if unknown:
         raise ValueError(
@@ -275,16 +301,27 @@ def _starting_guess(source: IQuana) -> _Guess:
     q, intensity = np.asarray(source.data.x)[index], np.asarray(source.data.y)[index]
     order = np.argsort(q)
     q, intensity = q[order], intensity[order]
-    level = float(np.median(intensity[-max(5, len(q) // 10) :]))
+    tail = intensity[-max(5, len(q) // 10) :]
+    level = float(np.median(tail))
+    # Three robust standard deviations of the tail: on subtracted data the tail
+    # scatters around zero, and the background must be free to take either sign.
+    slack = 3 * 1.4826 * float(np.median(np.abs(tail - level)))
+    background_bounds = (min(0.0, 2 * level) - slack, max(0.0, 2 * level) + slack)
+    # Under the fitter's resolution setting, so that slit smearing chosen with
+    # set_resolution() is refused like slit columns in the data.
+    smeared = apply_resolution(source.data, source._resolution, warn=False)
     try:
-        rg, rg_source = float(guinier(source.data, background=level / 2).rg), 'guinier'
+        rg, rg_source = float(guinier(smeared, background=level / 2).rg), 'guinier'
     except ValueError:  # no Guinier region, too few points, slit-smeared data
         rg, rg_source = float(1.3 / q[0]), 'q-range'
-    return _Guess(level, rg, rg_source, (float(0.1 / q[-1]), float(100 / q[0])))
+    length_bounds = (float(0.1 / q[-1]), float(100 / q[0]))
+    return _Guess(level, background_bounds, rg, rg_source, length_bounds)
 
 
 def _fit_candidate(source: IQuana, model: str, guess: _Guess) -> ModelSuggestion:
     """Fit one model from each of its starts and keep the lowest chi-squared.
+
+    A start that converged is preferred to one that did not.
 
     BIC is taken for errors of unknown common scale (Schwarz 1978), so the
     ranking does not depend on whether dI is correctly scaled.
@@ -299,7 +336,7 @@ def _fit_candidate(source: IQuana, model: str, guess: _Guess) -> ModelSuggestion
         chisq = fitter.fit_result['chisq']
         if not math.isfinite(chisq):
             error = 'chi-squared is not finite'
-        elif best is None or chisq < best.fit_result['chisq']:
+        elif best is None or _start_order(fitter) < _start_order(best):
             best = fitter
     if best is None:
         nan = math.nan
@@ -307,6 +344,7 @@ def _fit_candidate(source: IQuana, model: str, guess: _Guess) -> ModelSuggestion
 
     fit = best.fit_result
     n, k = fit['n_points'], fit['n_free']
+    curve = best.calculate()
     return ModelSuggestion(
         model=model,
         rank=0,
@@ -316,8 +354,17 @@ def _fit_candidate(source: IQuana, model: str, guess: _Guess) -> ModelSuggestion
         bic=n * math.log(max(fit['chisq'], 1e-300) / n) + k * math.log(n),
         delta_bic=math.nan,
         n_free=k,
-        flags=_flags(best),
+        flags=_flags(best, curve),
+        _parameters=copy.deepcopy(
+            {name: info for name, info in fit['parameters'].items() if not info['fixed']}
+        ),
+        _curve=curve,
     )
+
+
+def _start_order(fitter: IQuana) -> tuple[bool, float]:
+    fit = fitter.fit_result
+    return fit['converged'] is False, fit['chisq']
 
 
 def _fit_start(source: IQuana, model: str, start: dict[str, float], guess: _Guess) -> IQuana:
@@ -350,27 +397,27 @@ def _fit_start(source: IQuana, model: str, start: dict[str, float], guess: _Gues
     if not (np.isfinite(amplitude) and amplitude > 0):
         amplitude = 1.0
     fitter.set_param(candidate.amplitude, value=float(amplitude), min=0, max=math.inf, vary=True)
-    fitter.set_param(
-        'background',
-        value=background,
-        min=min(0.0, 2 * level),
-        max=max(0.0, 2 * level),
-        vary=level != 0,
-    )
+    lower, upper = guess.background_bounds
+    fitter.set_param('background', value=background, min=lower, max=upper, vary=lower < upper)
     fitter.fit(engine='lmfit', method='least_squares')
     return fitter
 
 
-def _flags(fitter: IQuana) -> list[str]:
+def _flags(fitter: IQuana, curve: np.ndarray) -> list[str]:
     fit = fitter.fit_result
+    index = fitter._fit_index()
+    observed = np.asarray(fitter.data.y)[index]
     flags = [code for code, _ in fitter.get_fit_report().checks]
+    if np.max(np.abs(curve[index] - observed)) <= EXACT_FIT * np.max(np.abs(observed)):
+        flags = [code for code in flags if code != 'residual_structure']
     if fit['on_bounds']:
         flags.append('on_bounds')
     if fit['converged'] is False:
         flags.append('not_converged')
     if (
         fitter.get_weighting()['mode'] == 'dI'
-        and has_real_data(fitter.data.dy)
+        # The sigmas the fit divided by: a point without dI was given unit weight.
+        and np.all(uncertainty(fitter._evaluation_data(warn=False))[index] > 0)
         and fit['dof'] > 0
         and fit['reduced_chisq'] > 1 + 3 * math.sqrt(2 / fit['dof'])
     ):
@@ -387,40 +434,52 @@ def _rank(candidates: list[ModelSuggestion]) -> list[ModelSuggestion]:
     return ranked
 
 
+def _names(models: list[str]) -> str:
+    return models[0] if len(models) == 1 else f'{", ".join(models[:-1])} and {models[-1]}'
+
+
 def _judge(ranked: list[ModelSuggestion]) -> tuple[str, str]:
     """The verdict code and its sentence, in plain ASCII."""
     fitted = [c for c in ranked if c.fitter is not None]
     if not fitted:
         return 'none_fitted', 'No candidate could be fitted.'
     best, others = fitted[0], fitted[1:]
-    if 'residual_structure' in best.flags:
+    close = [c for c in others if c.delta_bic < STRONG_EVIDENCE]
+    rivals = [c.model for c in close if 'residual_structure' not in c.flags]
+    if 'residual_structure' in best.flags and not rivals:
         return 'none_describes', (
             f'None of the candidates describes the data: the best one, {best.model}, '
             'leaves structure in the residuals.'
         )
-    rivals = [
-        c.model
-        for c in others
-        if c.delta_bic < STRONG_EVIDENCE and 'residual_structure' not in c.flags
-    ]
-    if rivals:
+    if 'residual_structure' in best.flags:
         verdict = 'ambiguous'
-        names = ', '.join([best.model, *rivals[:-1]])
         headline = (
-            f'{names} and {rivals[-1]} fit equally well: these data cannot tell them apart '
-            f'(dBIC < {STRONG_EVIDENCE:g}).'
+            f'{best.model} has the lowest BIC but leaves structure in the residuals; '
+            f'{_names(rivals)} {"fits" if len(rivals) == 1 else "fit"} within '
+            f'dBIC < {STRONG_EVIDENCE:g} without it.'
+        )
+    elif rivals:
+        verdict = 'ambiguous'
+        headline = (
+            f'{_names([best.model, *rivals])} fit equally well: these data cannot tell them '
+            f'apart (dBIC < {STRONG_EVIDENCE:g}).'
         )
     else:
         verdict = 'single'
-        runner_up = (
-            f' (next: {others[0].model}, dBIC = {_format_number(others[0].delta_bic)})'
-            if others
-            else ''
-        )
+        runner_up = ''
+        if others:
+            # Within the threshold, yet no rival: say why.
+            note = ', with structure in the residuals' if others[0] in close else ''
+            runner_up = (
+                f' (next: {others[0].model}, dBIC = {_format_number(others[0].delta_bic)}{note})'
+            )
         headline = f'{best.model} fits best{runner_up}.'
     if 'chisq_high' in best.flags:
         headline += (
-            f' Its reduced chi-squared, {_format_number(best.reduced_chisq)}, is above what the '
-            'error bars allow: the uncertainties are too small or the model is incomplete.'
+            f' The reduced chi-squared of {best.model}, {_format_number(best.reduced_chisq)}, is '
+            'above what the error bars allow: the uncertainties are too small or the model is '
+            'incomplete.'
         )
+    if 'not_converged' in best.flags:
+        headline += f' The fit of {best.model} did not converge, so the ranking may change.'
     return verdict, headline
