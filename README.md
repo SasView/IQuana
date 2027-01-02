@@ -41,6 +41,7 @@ A flexible, model-agnostic Python template for fitting Small-Angle Neutron Scatt
 - **SESANS and SEMSANS**: Fit spin-echo SANS data (`.ses` files) and reduced SEMSANS visibility ratios (`data_ops.sesans()`) with the same I(Q) models, through sasmodels' Hankel transform — fit ranges in spin-echo length, linear plots, series fitting, and a warning when structure is smaller than the transform resolves
 - **Bayesian Analysis**: Posterior sampling with BUMPS DREAM (MCMC) plus corner, marginal, predictive-band, correlation, and trace plots
 - **Model-Free First Look**: Guinier (Rg, I(0), rod and sheet cross-sections) with an automatic window and q·Rg check, Porod constant and background, Kratky plots, power-law slopes and the scattering invariant with volume fraction and specific surface, via `modelfree` — each with a report like a model fit's, and numbers ready for `set_param()`
+- **Model Suggestion**: `fitter.suggest_models()` fits ten candidate models to 1D data, ranks them, and says when the data cannot tell them apart or none of them fits
 - **P(r) Inversion**: Model-free pair distance distribution analysis (indirect Fourier transform) via `pr_inversion` — D_max exploration, automatic regularization/term selection, and Rg/I(0)/positivity diagnostics
 - **Fit-Quality Reporting**: Reduced χ² alongside raw χ², point and parameter counts, covariance/correlation matrices, a convergence verdict, a warning when a fitted parameter rests on a bound, and checks that flag strongly correlated parameters, parameters the data do not determine and structure in the residuals — all via `fitter.get_fit_report()`, which renders as a table in a notebook, as text, or as Markdown
 - **Result Export**: Save fitted parameters and curves to CSV files
@@ -403,6 +404,14 @@ move (`min < max`); the fit names any that do not.
 - [notebooks/four_form_factors.ipynb](notebooks/four_form_factors.ipynb) — fitting a sum of four form factors against one dataset: what to fix, why a global optimizer is needed, and how to read the parameter correlations that remain.
 - [notebooks/structure_calculator.ipynb](notebooks/structure_calculator.ipynb) — the Generic Scattering Calculator: I(q) from SLD, PDB and VTK structures, the 3D point view, a check against the analytic sphere, fitting the computed curve, and a contrast series fitted with `MultiFitter`.
 
+
+## For AI Assistants
+
+[llms.txt](https://sasview.github.io/IQuana/llms.txt) is an index of the
+documentation, and
+[llms-full.txt](https://sasview.github.io/IQuana/llms-full.txt) holds the whole
+public API on one plain-text page. Give your assistant the second one when it
+writes IQuana code.
 
 ## Design Philosophy
 

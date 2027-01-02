@@ -25,6 +25,8 @@ class TestPublicApi(unittest.TestCase):
             'MultiFitReport',
             'SeriesResult',
             'SeriesRow',
+            'ModelSuggestion',
+            'ModelSuggestions',
             'ConstraintError',
             'ExpressionError',
             'ParameterManager',

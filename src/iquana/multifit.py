@@ -626,23 +626,7 @@ class MultiFitter:
                 'on its own with IQuana.'
             )
 
-        owned = IQuana()
-        if fitter.is_2d:
-            # The source's mask convention, not a re-guessed one, and its user
-            # mask, which set_data() alone would not carry over.
-            owned.set_data(copy.deepcopy(fitter.data), mask_convention=fitter._selection.convention)
-            owned._selection = copy.deepcopy(fitter._selection)
-        else:
-            owned.set_data(copy.deepcopy(fitter.data))
-        q_range = fitter.get_q_range()
-        if q_range is not None:
-            owned.data.qmin, owned.data.qmax = q_range
-        # The copied data carries the cut in qmin/qmax, so set_data() took it as
-        # the full range; without these reset_q_range() would do nothing and an
-        # open end would be saved as a number.
-        owned._full_q_range = fitter._full_q_range
-        owned._q_range_request = fitter._q_range_request
-        owned._resolution = ResolutionSetting(**fitter.get_resolution())
+        owned = fitter._copy_data_setup()
         # The kernel is shared with the source fitter, deliberately. A sasmodels
         # KernelModel is a compiled model definition, not evaluation state:
         # DirectModel and the bumps Experiment each build their own per-call
@@ -651,7 +635,6 @@ class MultiFitter:
         # reference for the same reason. Everything mutable is copied above.
         owned.kernel = fitter.kernel
         owned._param_manager = copy.deepcopy(fitter._param_manager)
-        owned._data_source = copy.deepcopy(fitter._data_source)
 
         entry = _Entry(name, owned, weight)
         entry.handle = DatasetHandle(self, name)

@@ -40,6 +40,7 @@ from .sld_calc import (
     solvent_sld,
 )
 from .structure import GenericScatteringCalculator
+from .suggest import ModelSuggestion, ModelSuggestions
 
 adopt_logger('sinccity')
 
@@ -51,6 +52,8 @@ __all__ = [
     'MultiFitReport',
     'SeriesResult',
     'SeriesRow',
+    'ModelSuggestion',
+    'ModelSuggestions',
     'ConstraintError',
     'ExpressionError',
     'ParameterManager',

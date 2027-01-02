@@ -989,6 +989,89 @@ Things to know:
 See `examples/modelfree_example.py` and `notebooks/first_look.ipynb` for a
 walkthrough.
 
+### Suggesting a Model
+
+When you do not know which model to start with, `suggest_models()` fits ten
+candidates to the loaded 1D data and ranks them:
+
+```python
+fitter = IQuana()
+fitter.load_data('sample.csv')
+
+suggestions = fitter.suggest_models()     # prints the ranking
+suggestions.plot(top=3)                   # the leading fits over the data
+
+best = suggestions.best.fitter            # a fitted IQuana
+best.plot_results()
+best.get_fit_report()
+
+suggestions['cylinder'].parameters        # any candidate, by name or position
+```
+
+The candidates are `sphere` (with a Gaussian size distribution), `ellipsoid`,
+`cylinder`, `lamellar`, `mono_gauss_coil`, `polymer_excl_volume`, `power_law`,
+`dab`, `lorentz` and `guinier_porod`. Pass a list of names to fit only some of
+them: `suggest_models(['sphere', 'ellipsoid'])`.
+
+Starting values come from a Guinier fit or, when the data have no Guinier
+region, from the lowest Q. Each candidate is fitted with LMFit's bounded least
+squares and ranked by the Bayesian information criterion (BIC), which charges
+each model for its free parameters. The BIC is taken for errors of unknown
+common scale, so the ranking does not depend on how the error bars are scaled.
+The Q range, mask, resolution and weighting of your fitter apply, and your
+fitter is not changed. The same data and settings always give the same answer.
+
+The search is bounded. Lengths stay between 0.1/q_max and 100/q_min. The
+exponents stay within `power` 0 to 6 (`power_law`), `porod_exp` 1 to 4
+(`polymer_excl_volume`), and `s` 0 to 2.9 with `porod_exp` 1 to 6
+(`guinier_porod`). The background may go slightly below zero, by the scatter of
+the highest-Q points, so subtracted data can be fitted. A fitted value resting
+on one of these limits is flagged `on_bounds`.
+
+`suggestions.verdict` sums up the ranking and `suggestions.headline` puts it in
+a sentence:
+
+| `verdict` | Meaning |
+|---|---|
+| `'single'` | One model fits better than the others. |
+| `'ambiguous'` | Other models are within a BIC difference of 6 of the best one, so the data cannot tell them apart. A monodisperse sphere, for example, ties with a nearly spherical ellipsoid. A model that leaves structure in the residuals does not count as one of them. |
+| `'none_describes'` | The best model leaves structure in the residuals, and no model within a BIC difference of 6 is free of it. Expect this for micelles and for interacting particles. |
+| `'none_fitted'` | Every fit failed; each candidate's `error` says why, and `suggestions.best` is `None`. |
+
+The headline also says when the best fit did not converge.
+
+Each candidate also lists `flags`: the codes of the
+[fit-quality checks](#judging-a-fit) (`correlated`, `undetermined`,
+`residual_structure`), and
+
+- `on_bounds`: a fitted parameter rests on one of its bounds.
+- `not_converged`: the optimizer stopped early.
+- `chisq_high`: the reduced χ² is more than three standard deviations above 1.
+  Checked only when every fitted point is weighted by its own dI.
+
+`residual_structure` is left out for a fit that reproduces the data to
+numerical precision, as happens with noise-free simulated or computed curves:
+the signs of such residuals carry no information.
+
+`suggestions` is a record of the ranking. Editing or refitting a candidate's
+`fitter` afterwards does not change its `parameters`, its flags, `to_dict()` or
+`plot()`.
+
+Things to know:
+
+- **The suggestion can be wrong.** The candidates are dilute shapes with one
+  contrast, and empirical laws. There is no structure factor and no core-shell
+  model, yet one of the candidates can still fit such data well: noisy
+  core-shell data can pass for an ellipsoid. Look at the plot, and prefer what
+  you know about the sample.
+- **SLDs are not fitted.** They stay at the sasmodels defaults, so `scale`
+  absorbs the contrast and is not a volume fraction. Set the SLDs on `best`
+  (the fitter from the example above) and refit to get one.
+- **1D I(Q) only**, with at least 20 fitted points. Average a 2D image first
+  (see [From 2D to 1D](#from-2d-to-1d)).
+
+See `examples/model_suggestion_example.py` for a complete script.
+
 ### P(r) Inversion
 
 The `iquana.inversion` module recovers the real-space pair distance

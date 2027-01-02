@@ -60,6 +60,7 @@ The main class for SANS data fitting.
         - plot_param_correlations
         - plot_trace
         - fit_series
+        - suggest_models
         - save_results
         - save_analysis
         - load_analysis
@@ -132,6 +133,29 @@ Returned by `IQuana.fit_series()`: one row per dataset of a series fit. See the
         - bounds
         - usable_as_start
         - why
+
+## ModelSuggestions
+
+Returned by `IQuana.suggest_models()`: the candidate models, ranked, each with
+its own fitted `IQuana`. See [Suggesting a Model](usage.md#suggesting-a-model)
+in the User Guide.
+
+::: iquana.suggest.ModelSuggestions
+    options:
+      show_root_heading: true
+      show_source: true
+      members:
+        - best
+        - format_summary
+        - to_dict
+        - plot
+
+::: iquana.suggest.ModelSuggestion
+    options:
+      show_root_heading: true
+      show_source: true
+      members:
+        - parameters
 
 ## MultiFitter
 

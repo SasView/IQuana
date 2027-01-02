@@ -79,7 +79,7 @@ from .modeling.parameters import ParameterManager
 from .modeling.structure_factor import validate_radius_effective_mode
 from .persistence import build_fit_context, read_analysis, write_analysis
 from .plotting import DEFAULT_POSTERIOR_PREDICTIVE_DRAWS, format_reduced_chisq, plot_fit
-from .report import FitReport, residual_runs
+from .report import RESIDUAL_RUNS_MIN_POINTS, FitReport, residual_runs
 from .reporting import Report, format_for, warn_if_no_image
 from .reporting import render as render_report
 from .results import (
@@ -93,6 +93,7 @@ from .results import (
 
 if TYPE_CHECKING:
     from .series_results import SeriesResult
+    from .suggest import ModelSuggestions
 
 
 def get_all_models() -> list[str]:
@@ -2788,6 +2789,33 @@ class IQuana:
         twin._weighting = self._weighting
         return twin
 
+    def _copy_data_setup(self) -> 'IQuana':
+        """A new fitter with a deep copy of this one's data and how it is read: no model.
+
+        Carries the 2D mask convention and selection, the Q range, the
+        resolution and weighting settings and the data source.
+        """
+        twin = IQuana()
+        if self.is_2d:
+            # The source's mask convention, not a re-guessed one, and its user
+            # mask, which set_data() alone would not carry over.
+            twin.set_data(copy.deepcopy(self.data), mask_convention=self._selection.convention)
+            twin._selection = copy.deepcopy(self._selection)
+        else:
+            twin.set_data(copy.deepcopy(self.data))
+        q_range = self.get_q_range()
+        if q_range is not None:
+            twin.data.qmin, twin.data.qmax = q_range
+        # The copied data carries the cut in qmin/qmax, so set_data() took it as
+        # the full range; without these reset_q_range() would do nothing and an
+        # open end would be saved as a number.
+        twin._full_q_range = self._full_q_range
+        twin._q_range_request = self._q_range_request
+        twin._resolution = self._resolution
+        twin._weighting = self._weighting
+        twin._data_source = copy.deepcopy(self._data_source)
+        return twin
+
     def _require_data(self) -> None:
         if self.data is None:
             raise ValueError('No data loaded. Use load_data() first.')
@@ -3176,6 +3204,55 @@ class IQuana:
             method=method,
             **kwargs,
         )
+
+    def suggest_models(self, candidates: Sequence[str] | None = None) -> 'ModelSuggestions':
+        """
+        Fit a short list of models to the loaded 1D data and rank them.
+
+        Use it when you do not know which model to start with. Ten dilute,
+        single-contrast models (sphere, ellipsoid, cylinder, lamellar, polymer
+        coils, empirical laws) are fitted from starting values taken from a
+        Guinier fit, and ranked by the Bayesian information criterion. This fitter's Q range, mask,
+        resolution and weighting apply; the fitter itself is not changed::
+
+            suggestions = fitter.suggest_models()
+            suggestions.plot()
+            best = suggestions.best.fitter      # a fitted IQuana
+
+        The answer can be wrong: a core-shell particle or an interacting system
+        is not among the candidates, and one of them may still fit well. Read
+        ``verdict`` and look at the plot.
+
+        Args:
+            candidates: Model names to restrict the list to. The default fits
+                all of ``iquana.suggest.CANDIDATES``.
+
+        Returns:
+            A :class:`~iquana.suggest.ModelSuggestions`: the ranked candidates,
+            each with its own fitted ``IQuana``, and a verdict.
+
+        Raises:
+            ValueError: If no data is loaded, fewer than 20 points are fitted,
+                or *candidates* is empty, repeats a name or holds an unknown
+                one.
+            TypeError: If *candidates* is a single string, not a list of names.
+            NotImplementedError: For 2D and SESANS data.
+        """
+        self._require_data()
+        if self.is_2d or self.is_sesans:
+            kind = '2D' if self.is_2d else 'SESANS'
+            raise NotImplementedError(
+                f'suggest_models() works on 1D I(Q) data; this is {kind} data.'
+            )
+        n_points = int(self._fit_index().sum())
+        if n_points < RESIDUAL_RUNS_MIN_POINTS:
+            raise ValueError(
+                f'suggest_models() needs at least {RESIDUAL_RUNS_MIN_POINTS} fitted points, '
+                f'got {n_points}.'
+            )
+        from .suggest import suggest_models
+
+        return suggest_models(self, candidates)
 
     def save_results(self, filename: str) -> None:
         """
