@@ -19,15 +19,70 @@ from typing import Any
 
 import numpy as np
 
-from .console import ARROW, CHI_SQUARED, MIDDLE_DOT
+from .console import ARROW, CHI_SQUARED, MIDDLE_DOT, PLUS_MINUS
 from .data.resolution import ResolutionSetting
 from .fitting.base import correlation_matrix
 from .results import FitResultContract, PosteriorSummary
 
 #: |ρ| at or above this counts as a strong correlation in the report.
 DEFAULT_CORRELATION_THRESHOLD = 0.95
+#: A fitted parameter whose 1σ uncertainty reaches this multiple of its
+#: magnitude is reported as not determined by the data.
+UNDETERMINED_RELATIVE_ERROR = 1.0
+#: A runs-test z-score at or below this counts as structure in the residuals:
+#: about one chance in 700 for residuals that scatter at random.
+RESIDUAL_RUNS_Z = -3.0
+#: The runs test needs this many non-zero residuals; with fewer it is not run.
+RESIDUAL_RUNS_MIN_POINTS = 20
 
-__all__ = ['FitReport', 'DEFAULT_CORRELATION_THRESHOLD']
+__all__ = [
+    'FitReport',
+    'DEFAULT_CORRELATION_THRESHOLD',
+    'UNDETERMINED_RELATIVE_ERROR',
+    'RESIDUAL_RUNS_Z',
+    'RESIDUAL_RUNS_MIN_POINTS',
+    'residual_runs',
+]
+
+
+def residual_runs(residuals: Any) -> dict[str, float] | None:
+    """Wald-Wolfowitz runs test on the signs of *residuals*, which must be in Q order.
+
+    A run is a stretch of consecutive residuals with one sign. Residuals that
+    scatter at random change sign often; a model that misses a feature of the
+    data leaves long stretches above or below it, so there are too few runs.
+    Zero and non-finite residuals are left out.
+
+    Returns:
+        ``n``, ``n_above``, ``n_below``, ``runs``, ``expected`` (the mean number
+        of runs for random signs), ``sd`` and ``z = (runs - expected) / sd``.
+        When every residual has the same sign, ``z`` is ``-inf``. None when
+        fewer than :data:`RESIDUAL_RUNS_MIN_POINTS` residuals remain.
+    """
+    values = np.asarray(residuals, dtype=float).ravel()
+    values = values[np.isfinite(values) & (values != 0)]
+    n = int(values.size)
+    if n < RESIDUAL_RUNS_MIN_POINTS:
+        return None
+    above = values > 0
+    n_above = int(above.sum())
+    n_below = n - n_above
+    runs = 1 + int(np.count_nonzero(above[1:] != above[:-1]))
+    if n_above == 0 or n_below == 0:
+        expected, sd, z = 1.0, 0.0, -math.inf
+    else:
+        expected = 2.0 * n_above * n_below / n + 1.0
+        sd = math.sqrt((expected - 1.0) * (expected - 2.0) / (n - 1))
+        z = (runs - expected) / sd if sd > 0 else 0.0
+    return {
+        'n': n,
+        'n_above': n_above,
+        'n_below': n_below,
+        'runs': runs,
+        'expected': expected,
+        'sd': sd,
+        'z': z,
+    }
 
 
 def parameter_block(entries: list[tuple[str, float, float | None, bool]]) -> dict[str, dict]:
@@ -155,6 +210,9 @@ class FitReport:
     on_bounds: list[tuple[str, str]] = field(default_factory=list)
     posterior: PosteriorSummary | None = None
     notes: list[str] = field(default_factory=list)
+    #: :func:`residual_runs` of the fit's residuals in Q order, or None when the
+    #: test does not apply (2D data, too few points, no residuals).
+    residual_runs: dict[str, float] | None = None
 
     def __post_init__(self) -> None:
         if self.cov is not None:
@@ -250,6 +308,104 @@ class FitReport:
                 if math.isfinite(rho) and abs(rho) >= threshold:
                     pairs.append((self.cov_labels[i], self.cov_labels[j], rho))
         return sorted(pairs, key=lambda item: abs(item[2]), reverse=True)
+
+    def undetermined(self) -> list[tuple[str, float, float]]:
+        """Fitted parameters the data do not determine, as ``(name, value, stderr)``.
+
+        A parameter counts when its uncertainty is infinite or NaN (with a
+        covariance present, so the uncertainties were computed), or when it is
+        at least :data:`UNDETERMINED_RELATIVE_ERROR` times its magnitude, so the
+        1σ interval reaches zero. Fixed and linked parameters are skipped, and
+        so are parameters on a bound: the bound check reports those, and their
+        uncertainty is not reliable anyway. A zero uncertainty means none was
+        computed and is not reported.
+        """
+        bound = {name for name, _ in self.on_bounds}
+        found: list[tuple[str, float, float]] = []
+        for name, info in self.parameters.items():
+            if info.get('fixed', False) or info.get('linked_to') or name in bound:
+                continue
+            try:
+                value = float(info.get('value'))
+                stderr = float(info.get('stderr'))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(stderr):
+                if self.cov is not None:
+                    found.append((name, value, stderr))
+            elif stderr > 0 and stderr >= UNDETERMINED_RELATIVE_ERROR * abs(value):
+                found.append((name, value, stderr))
+        return found
+
+    @property
+    def checks(self) -> list[tuple[str, str]]:
+        """Fit-quality warnings, as ``(code, message)`` pairs.
+
+        ``correlated``: parameter pairs with \\|ρ\\| of at least
+        :data:`DEFAULT_CORRELATION_THRESHOLD`. ``undetermined``: see
+        :meth:`undetermined`. ``residual_structure``: too few sign changes in the
+        residuals (:func:`residual_runs`, z at or below :data:`RESIDUAL_RUNS_Z`).
+        An empty list says none of these was found, not that the model is right.
+        """
+        return self._check_items('±')
+
+    def _check_items(self, plus_minus: str) -> list[tuple[str, str]]:
+        # The text renderer passes the console's PLUS_MINUS, which falls back to
+        # ASCII on a console that cannot encode '±'.
+        found: list[tuple[str, str]] = []
+        strong = self.strongly_correlated()
+        if strong:
+            pairs = ', '.join(f'{a} / {b} ({rho:+.2f})' for a, b, rho in strong)
+            found.append(
+                (
+                    'correlated',
+                    f'{pairs}. The data fix a combination of each pair, not each '
+                    'parameter: the values trade off and their uncertainties are '
+                    'inflated. Fix one of each pair at a known value (an SLD from '
+                    'iquana.sld(), for example). A wider Q range helps only when the '
+                    'two act on different parts of the curve.',
+                )
+            )
+        undetermined = self.undetermined()
+        if undetermined:
+            one = len(undetermined) == 1
+            listed = ', '.join(
+                f'{name} = {value:.4g} {plus_minus} {stderr:.2g}'
+                if math.isfinite(stderr)
+                else f'{name} (no finite uncertainty)'
+                for name, value, stderr in undetermined
+            )
+            found.append(
+                (
+                    'undetermined',
+                    f'{listed}. The data do not determine {"it" if one else "them"}: '
+                    'the uncertainty is as large as the value. Fix '
+                    f'{"it" if one else "them"} at a known value, or fit a Q range where '
+                    f'{"it changes" if one else "they change"} the curve. For a '
+                    'parameter that may be zero, such as a background, this can be '
+                    'expected.',
+                )
+            )
+        runs = self.residual_runs
+        if runs is not None and runs['z'] <= RESIDUAL_RUNS_Z:
+            if math.isfinite(runs['z']):
+                detail = (
+                    f'they change sign {runs["runs"] - 1} times over {runs["n"]} '
+                    f'points, where random scatter would give about '
+                    f'{runs["expected"] - 1:.0f} {plus_minus} {runs["sd"]:.0f} '
+                    f'(runs test z = {runs["z"]:.1f})'
+                )
+            else:
+                detail = f'all {runs["n"]} have the same sign'
+            found.append(
+                (
+                    'residual_structure',
+                    f'The residuals are not random: {detail}. The model misses a '
+                    'feature of the data, or the background, resolution or Q range is '
+                    'wrong. plot_results() shows where.',
+                )
+            )
+        return found
 
     def _bound_side(self, name: str) -> str | None:
         for hit_name, side in self.on_bounds:
@@ -364,16 +520,15 @@ class FitReport:
                     for j in range(len(self.cov_labels))
                 )
                 lines.append(f'{label:<{label_width}}{cells}')
-            strong = self.strongly_correlated()
-            if strong:
-                lines.append('')
-                lines.extend(
-                    f'  strongly correlated: {a} / {b} ({rho:+.2f})' for a, b, rho in strong
-                )
 
         if self.on_bounds:
             hits = ', '.join(f'{name} ({side})' for name, side in self.on_bounds)
             lines.extend(['', f'At a bound: {hits}'])
+
+        checks = self._check_items(PLUS_MINUS)
+        if checks:
+            lines.extend(['', 'Checks:'])
+            lines.extend(f'  WARNING [{code}]: {message}' for code, message in checks)
 
         if self.posterior is not None:
             lines.extend(['', self.posterior.format_summary()])
@@ -421,18 +576,15 @@ class FitReport:
                         text = f'**{text}**'
                     cells.append(text)
                 out.append(f'| {escape_markdown_cell(label)} | ' + ' | '.join(cells) + ' |')
-            strong = self.strongly_correlated()
-            if strong:
-                out.append('')
-                out.extend(
-                    f'- Strongly correlated: `{escape_markdown_cell(a)}` / '
-                    f'`{escape_markdown_cell(b)}` ({rho:+.2f})'
-                    for a, b, rho in strong
-                )
 
         if self.on_bounds:
             hits = ', '.join(f'`{escape_markdown_cell(n)}` ({side})' for n, side in self.on_bounds)
             out.extend(['', f'At a bound: {hits}'])
+
+        checks = self.checks
+        if checks:
+            out.extend(['', '**Checks:**', ''])
+            out.extend(f'- `{code}`: {escape_markdown_cell(message)}' for code, message in checks)
 
         if self.posterior is not None:
             out.extend(['', '```', self.posterior.format_summary(), '```'])
@@ -499,17 +651,18 @@ class FitReport:
                     + '</tr>'
                 )
             parts.append('</table>')
-            strong = self.strongly_correlated()
-            if strong:
-                items = ''.join(
-                    f'<li>{escape_html_cell(a)} / {escape_html_cell(b)} ({rho:+.2f})</li>'
-                    for a, b, rho in strong
-                )
-                parts.append(f'<p>Strongly correlated:</p><ul>{items}</ul>')
 
         if self.on_bounds:
             hits = ', '.join(f'{escape_html_cell(n)} ({side})' for n, side in self.on_bounds)
             parts.append(f'<p><strong>At a bound:</strong> {hits}</p>')
+
+        checks = self.checks
+        if checks:
+            items = ''.join(
+                f'<li><code>{escape_html_cell(code)}</code>: {escape_html_cell(message)}</li>'
+                for code, message in checks
+            )
+            parts.append(f'<p><strong>Checks:</strong></p><ul>{items}</ul>')
 
         if self.posterior is not None:
             parts.append(f'<pre>{escape_html_cell(self.posterior.format_summary())}</pre>')
@@ -568,6 +721,8 @@ class FitReport:
             'on_bounds': [{'parameter': name, 'bound': side} for name, side in self.on_bounds],
             'posterior': posterior,
             'notes': list(self.notes),
+            'residual_runs': None if self.residual_runs is None else dict(self.residual_runs),
+            'checks': [{'code': code, 'message': message} for code, message in self.checks],
         }
         return json_safe(payload)
 

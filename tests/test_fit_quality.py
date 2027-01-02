@@ -17,7 +17,14 @@ from iquana.fitting.base import (
     validate_covariance,
 )
 from iquana.fitting.bumps_engine import _build_bumps_problem, _configured_budget
-from iquana.report import FitReport, escape_markdown_cell, json_safe
+from iquana.report import (
+    RESIDUAL_RUNS_MIN_POINTS,
+    RESIDUAL_RUNS_Z,
+    FitReport,
+    escape_markdown_cell,
+    json_safe,
+    residual_runs,
+)
 
 FIXED = {'sld': 4.0, 'sld_solvent': 1.0, 'scale': 1.0, 'background': 0.001}
 
@@ -913,3 +920,165 @@ class TestLegacyAdapters:
         fitter, _, _ = self._legacy_fitter('bumps', 'amoeba')
         with pytest.raises(ValueError, match='No fit result available'):
             fitter.get_fit_report()
+
+
+# ---------------------------------------------------------------------------
+# Fit-quality checks
+# ---------------------------------------------------------------------------
+
+
+def _check_codes(report):
+    return [code for code, _ in report.checks]
+
+
+class TestResidualRuns:
+    def test_alternating_signs_are_many_runs(self):
+        runs = residual_runs([1.0, -1.0] * 15)
+        assert runs['runs'] == 30
+        assert runs['z'] > 0
+
+    def test_two_blocks_are_two_runs_and_a_strong_signal(self):
+        runs = residual_runs([1.0] * 20 + [-1.0] * 20)
+        assert runs['runs'] == 2
+        assert runs['expected'] == pytest.approx(21.0)
+        assert runs['z'] <= RESIDUAL_RUNS_Z
+
+    def test_one_sign_throughout_is_minus_infinity(self):
+        runs = residual_runs(np.linspace(0.1, 2.0, 30))
+        assert runs['runs'] == 1
+        assert runs['z'] == -math.inf
+
+    def test_zero_and_non_finite_residuals_are_left_out(self):
+        values = [1.0, -1.0] * 12 + [0.0, float('nan'), float('inf')]
+        assert residual_runs(values)['n'] == 24
+
+    def test_too_few_points_skip_the_test(self):
+        assert residual_runs([1.0, -1.0] * (RESIDUAL_RUNS_MIN_POINTS // 2 - 1)) is None
+
+    def test_random_signs_are_not_flagged(self):
+        rng = np.random.default_rng(1)
+        assert residual_runs(rng.normal(size=200))['z'] > RESIDUAL_RUNS_Z
+
+
+def _three_free(model='sphere', **extra):
+    """sphere-like data fitted with radius, scale and background free."""
+    fitter = IQuana()
+    fitter.set_data(examples.simulate('sphere', radius=50, noise=0.03, seed=0))
+    fitter.set_model(model)
+    fitter.set_param('radius', value=45, min=10, max=100, vary=True)
+    fitter.set_param('scale', value=1, min=0, max=10, vary=True)
+    fitter.set_param('background', value=0.001, min=0, max=1, vary=True)
+    for name, settings in extra.items():
+        fitter.set_param(name, **settings)
+    return fitter
+
+
+class TestFitChecks:
+    def test_a_good_fit_has_no_checks(self):
+        fitter = _three_free()
+        fitter.fit(engine='bumps', method='lm')
+        report = fitter.get_fit_report()
+        assert report.checks == []
+        assert report.residual_runs['n'] == 100
+
+    def test_the_wrong_model_leaves_structure_in_the_residuals(self):
+        fitter = _three_free(
+            'cylinder', length={'value': 100, 'min': 10, 'max': 1000, 'vary': True}
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            fitter.fit(engine='bumps', method='lm')
+        report = fitter.get_fit_report()
+        assert 'residual_structure' in _check_codes(report)
+        assert 'WARNING [residual_structure]' in str(report)
+        assert '`residual_structure`' in report.to_markdown()
+        assert '<code>residual_structure</code>' in report._repr_html_()
+
+    def test_scale_and_sld_together_are_correlated_and_undetermined(self):
+        fitter = _three_free(sld={'value': 2, 'min': -5, 'max': 10, 'vary': True})
+        fitter.fit(engine='lmfit', method='least_squares')
+        report = fitter.get_fit_report()
+        codes = _check_codes(report)
+        assert 'correlated' in codes
+        assert 'undetermined' in codes
+        names = {name for name, _, _ in report.undetermined()}
+        assert {'scale', 'sld'} <= names
+        assert 'radius' not in names
+
+    def test_checks_are_serialized(self):
+        fitter = _three_free(sld={'value': 2, 'min': -5, 'max': 10, 'vary': True})
+        fitter.fit(engine='lmfit', method='least_squares')
+        payload = json.loads(json.dumps(fitter.get_fit_report().to_dict(), allow_nan=False))
+        assert {item['code'] for item in payload['checks']} >= {'correlated', 'undetermined'}
+        assert payload['residual_runs']['n'] == 100
+
+    def test_residuals_are_taken_in_q_order(self):
+        """A file need not be sorted by Q: reversing the points must not change the test."""
+        data = examples.simulate('sphere', radius=50, noise=0.03, seed=0)
+        forward = _three_free()
+        forward.fit(engine='bumps', method='lm')
+
+        reversed_data = examples.simulate('sphere', radius=50, noise=0.03, seed=0)
+        for attribute in ('x', 'y', 'dx', 'dy'):
+            values = getattr(data, attribute, None)
+            if values is not None:
+                setattr(reversed_data, attribute, np.asarray(values)[::-1].copy())
+        backward = IQuana()
+        backward.set_data(reversed_data)
+        backward.set_model('sphere')
+        backward.set_param('radius', value=45, min=10, max=100, vary=True)
+        backward.set_param('scale', value=1, min=0, max=10, vary=True)
+        backward.set_param('background', value=0.001, min=0, max=1, vary=True)
+        backward.fit(engine='bumps', method='lm')
+
+        assert (
+            backward.get_fit_report().residual_runs['runs']
+            == (forward.get_fit_report().residual_runs['runs'])
+        )
+
+
+class TestUndetermined:
+    @staticmethod
+    def _report(value, stderr, **overrides):
+        return hostile_report(
+            parameters={
+                'p': {
+                    'value': value,
+                    'stderr': stderr,
+                    'formatted': '',
+                    'fixed': False,
+                    'linked_to': None,
+                }
+            },
+            on_bounds=[],
+            **overrides,
+        )
+
+    def test_uncertainty_as_large_as_the_value(self):
+        assert self._report(1.0, 1.0).undetermined() == [('p', 1.0, 1.0)]
+
+    def test_a_well_determined_parameter_is_not_reported(self):
+        assert self._report(1.0, 0.5).undetermined() == []
+
+    def test_no_uncertainty_computed_is_not_reported(self):
+        assert self._report(1.0, 0.0).undetermined() == []
+
+    def test_an_infinite_uncertainty_needs_a_covariance(self):
+        assert self._report(1.0, float('inf')).undetermined()
+        assert self._report(1.0, float('inf'), cov=None, cov_labels=[]).undetermined() == []
+
+    def test_a_parameter_on_a_bound_is_left_to_the_bound_check(self):
+        report = self._report(0.0, 5.0)
+        report.on_bounds = [('p', 'min')]
+        assert report.undetermined() == []
+
+    def test_the_text_report_survives_an_ascii_console(self, monkeypatch):
+        import iquana.report as report_module
+
+        monkeypatch.setattr(report_module, 'PLUS_MINUS', '+/-')
+        monkeypatch.setattr(report_module, 'CHI_SQUARED', 'chi^2')
+        monkeypatch.setattr(report_module, 'ARROW', '->')
+        monkeypatch.setattr(report_module, 'MIDDLE_DOT', '-')
+        text = str(self._report(1.0, 2.0, model='sphere'))
+        text.encode('ascii', errors='strict')
+        assert 'p = 1 +/- 2' in text

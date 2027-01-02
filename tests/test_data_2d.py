@@ -16,7 +16,7 @@ from sasdata.dataloader.data_info import Data1D
 from sasmodels.data import empty_data2D
 from sasmodels.direct_model import DirectModel
 
-from iquana import IQuana, MultiFitter, data_ops, examples, set_verbosity
+from iquana import IQuana, data_ops, examples, set_verbosity
 from iquana.data.provenance import fingerprint_arrays
 from iquana.persistence import AnalysisFileError
 
@@ -296,14 +296,6 @@ class TestFitting:
     def test_slit_resolution_is_refused(self, image):
         with pytest.raises(ValueError, match='1D geometry'):
             sphere_fitter(image).set_resolution('slit', slit_length=0.1)
-
-    def test_multifitter_rejects_2d_before_adding(self, image):
-        fit = MultiFitter()
-        with pytest.raises(TypeError, match='1D data only'):
-            fit.add('a', image, model='sphere')
-        with pytest.raises(TypeError, match='1D data only'):
-            fit.add_fitter('b', sphere_fitter(image))
-        assert len(fit) == 0
 
     def test_data_ops_still_rejects_2d(self, image):
         with pytest.raises(TypeError, match='2D'):

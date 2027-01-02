@@ -60,6 +60,7 @@ The main class for SANS data fitting.
         - plot_param_correlations
         - plot_trace
         - fit_series
+        - suggest_models
         - save_results
         - save_analysis
         - load_analysis
@@ -133,6 +134,29 @@ Returned by `IQuana.fit_series()`: one row per dataset of a series fit. See the
         - usable_as_start
         - why
 
+## ModelSuggestions
+
+Returned by `IQuana.suggest_models()`: the candidate models, ranked, each with
+its own fitted `IQuana`. See [Suggesting a Model](usage.md#suggesting-a-model)
+in the User Guide.
+
+::: iquana.suggest.ModelSuggestions
+    options:
+      show_root_heading: true
+      show_source: true
+      members:
+        - best
+        - format_summary
+        - to_dict
+        - plot
+
+::: iquana.suggest.ModelSuggestion
+    options:
+      show_root_heading: true
+      show_source: true
+      members:
+        - parameters
+
 ## MultiFitter
 
 Simultaneous, constrained fitting of several datasets through one bumps problem.
@@ -165,6 +189,8 @@ sharing, linking and constraining each mean.
         - get_fit_report
         - plot_results
         - save_results
+        - save_analysis
+        - load_analysis
 
 ## DatasetHandle
 
@@ -191,6 +217,17 @@ result nobody asked for.
         - set_q_range
         - reset_q_range
         - set_resolution
+        - mask_ring
+        - mask_box
+        - mask_invalid
+        - set_mask
+        - reset_mask
+        - get_mask
+        - enable_magnetism
+        - supports_magnetism
+        - get_magnetic_parameters
+        - is_magnetism_enabled
+        - is_2d
         - get_params
         - get_pd_param
         - get_pd_params
@@ -274,8 +311,9 @@ same graph can drive other backends later.
 
 Goodness-of-fit summary returned by `IQuana.get_fit_report()`: the χ²
 statistics, the parameter table, the covariance and correlation matrices, the
-convergence verdict and any parameter resting on a bound. Renders itself as a
-table in a notebook, as plain text, and as Markdown.
+convergence verdict, any parameter resting on a bound, and the fit-quality
+checks (`checks`). Renders itself as a table in a notebook, as plain text, and
+as Markdown.
 
 ::: iquana.report.FitReport
     options:
@@ -285,9 +323,16 @@ table in a notebook, as plain text, and as Markdown.
         - from_contract
         - corr
         - strongly_correlated
+        - undetermined
+        - checks
         - to_markdown
         - to_dict
         - to_json
+
+::: iquana.report.residual_runs
+    options:
+      show_root_heading: true
+      show_source: false
 
 ## Report
 

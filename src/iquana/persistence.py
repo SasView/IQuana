@@ -49,6 +49,10 @@ SCHEMA_FORMAT = 'iquana-analysis'
 #: The format of a series file (see :mod:`iquana.series_results`), which wraps one
 #: analysis document per dataset.
 SERIES_FORMAT = 'iquana-series'
+#: The format of a joint analysis file (``MultiFitter.save_analysis``), which
+#: wraps one analysis document per dataset with the relationships between them.
+MULTI_FORMAT = 'iquana-multi-analysis'
+MULTI_VERSION = 1
 # Version 2 (#72 item 3) fills the 'weighting' key that version 1 reserved,
 # and records the weighting in each fit context. Version 1 documents read as
 # 'dI', the only weighting that existed when they were written.
@@ -88,6 +92,7 @@ _NON_FINITE_TOKENS = ('nan', 'inf', '-inf')
 _LOADER_FOR_FORMAT = {
     SCHEMA_FORMAT: 'a single analysis file. Use IQuana.load_analysis().',
     SERIES_FORMAT: 'a series file. Use SeriesResult.load_analysis().',
+    MULTI_FORMAT: 'a joint analysis file. Use MultiFitter.load_analysis().',
 }
 
 _POSITIVE_INFINITY = 'Infinity'

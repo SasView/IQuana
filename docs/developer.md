@@ -71,6 +71,19 @@ To build the static site:
 mkdocs build
 ```
 
+### The API page for AI assistants
+
+`docs/llms-full.txt` lists the public API on one page and is generated from the
+package. After changing a public signature or docstring, regenerate it and
+commit the result:
+
+```bash
+pixi run llms
+```
+
+`tests/test_llms_docs.py` fails while the page is out of date. `docs/llms.txt`,
+the short index, is written by hand.
+
 ## Code Style
 
 This project follows PEP 8 guidelines. We use `ruff` for linting and formatting.

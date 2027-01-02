@@ -129,6 +129,11 @@ class DatasetResult:
     replaced by different measurements under the same name. Plots and exports
     built from this snapshot therefore always show one coherent fit, rather than
     this fit's model curve beside whatever data the fitter holds now.
+
+    For a 2D dataset ``observed_q`` holds |Q| per pixel, ``observed_qx`` and
+    ``observed_qy`` the pixel coordinates, ``observed_dq`` is None, and
+    ``grid`` is the display grid of :func:`iquana.plotting2d.build_grid`. All
+    three extra fields are None for 1D data.
     """
 
     name: str
@@ -156,6 +161,16 @@ class DatasetResult:
     #: Per-component curves for a '+' mixture model, on the fitted points.
     #: None for atomic models and '*' mixtures, where the parts do not stack.
     component_curves: dict[str, np.ndarray] | None = None
+    #: 2D data only: full-length copies of the pixel coordinates.
+    observed_qx: np.ndarray | None = None
+    observed_qy: np.ndarray | None = None
+    #: 2D data only: the display grid, taken at fit time.
+    grid: Any = None
+
+    @property
+    def is_2d(self) -> bool:
+        """True when this dataset is 2D detector data."""
+        return self.observed_qx is not None
 
     def selection(self) -> np.ndarray:
         """Boolean mask of the fitted points over the observed arrays."""
@@ -178,6 +193,7 @@ class DatasetResult:
             {
                 'name': self.name,
                 'model': self.model,
+                'dimension': 2 if self.is_2d else 1,
                 'n_points': self.n_points,
                 'chisq': self.chisq,
                 'objective_contribution': self.objective_contribution,
